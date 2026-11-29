@@ -6,7 +6,10 @@
     "start": "remotion studio src/tiles-index.ts",
     "render": "remotion render src/tiles-index.ts PassiTableTilesEn out/passi-table-tiles-en.mp4 --codec=h264 --crf=18",
     "poster": "remotion still src/tiles-index.ts PassiTableTilesEn out/passi-table-tiles-en-poster.png --frame=80",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "start:platform": "remotion studio src/platform-index.ts",
+    "render:platform": "remotion render src/platform-index.ts PassiTablePlatformEn out/passi-table-platform-en.mp4 --codec=h264 --crf=18",
+    "poster:platform": "remotion still src/platform-index.ts PassiTablePlatformEn out/passi-table-platform-en-poster.png --frame=80"
   },
   "dependencies": {
     "@remotion/cli": "4.0.537",

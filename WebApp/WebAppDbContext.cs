@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore;
 using WebApp.News;
+using WebApp.BoardGames;
 
 namespace WebApp
 {
@@ -46,6 +47,7 @@ namespace WebApp
         public DbSet<DataProtectionKey> DataProtectionKeys { get; set; }
         public DbSet<NewsPost> NewsPosts { get; set; }
         public DbSet<NewsReaction> NewsReactions { get; set; }
+        public DbSet<BoardGameInterest> BoardGameInterests { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -69,6 +71,17 @@ namespace WebApp
                 reaction.Property(r => r.VisitorId).HasMaxLength(64);
                 reaction.Property(r => r.Reaction).HasMaxLength(32);
                 reaction.HasOne<NewsPost>().WithMany().HasForeignKey(r => r.PostId).OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<BoardGameInterest>(interest =>
+            {
+                interest.HasKey(i => i.Id);
+                interest.HasIndex(i => i.NormalizedEmail).IsUnique();
+                interest.Property(i => i.Email).IsRequired().HasMaxLength(254);
+                interest.Property(i => i.NormalizedEmail).IsRequired().HasMaxLength(254);
+                interest.Property(i => i.Role).IsRequired().HasMaxLength(16);
+                interest.Property(i => i.Locale).IsRequired().HasMaxLength(2);
+                interest.Property(i => i.ConsentVersion).IsRequired().HasMaxLength(32);
             });
         }
 

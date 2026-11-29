@@ -103,6 +103,11 @@ onMounted(() => {
                                             <i class="bi bi-wallet2 me-2"></i>Passi Finance
                                         </router-link>
                                     </li>
+                                    <li>
+                                        <a href="/board-games/" class="dropdown-item">
+                                            <i class="bi bi-dice-5 me-2"></i>Passi Table
+                                        </a>
+                                    </li>
                                 </ul>
                             </li>
                             <li class="nav-item" v-if="isLoggedIn">

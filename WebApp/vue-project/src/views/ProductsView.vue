@@ -101,7 +101,7 @@ onMounted(() => {
                 <span class="badge bg-warning text-dark">{{ $t('products.badges.inDevelopment') }}</span>
               </div>
               <div class="product-body">
-                <p class="product-description">{{ locale === 'ru' ? 'Стройте дороги и города из тайлов на общем экране. Подключайте телефоны по QR, выбирайте размещение и поворот, ставьте человечков — платформа посчитает очки.' : 'Build roads and cities, one tile at a time, on your shared TV screen. Join by QR, choose a placement and rotation, and claim features with your meeples. The platform keeps score.' }}</p>
+                <p class="product-description">{{ locale === 'ru' ? 'Платформа для разных игр на ТВ и телефонах: своя библиотека, автоматические правила и подсказки. Добавляйте собственные игры. В планах — ИИ-агент, который подготовит цифровую версию по фото компонентов и правилам.' : 'A platform for games on your TV and phones: your own library, automatic rules and helpful guidance. Add games of your own. Planned: an AI agent that prepares a digital draft from component photos and rules.' }}</p>
                 <a href="/board-games/" class="btn btn-dark">{{ locale === 'ru' ? 'Посмотреть идею и записаться ↗' : 'See the idea and join early access ↗' }}</a>
               </div>
             </div>

@@ -122,6 +122,19 @@ namespace WebApp
             {
                 applicationBuilder.UseCurrentTracerPerRequest();
 
+                // Resolve this static directory before routing selects the SPA fallback.
+                applicationBuilder.Use(async (context, next) =>
+                {
+                    if (context.Request.Path.Equals("/board-games", StringComparison.OrdinalIgnoreCase))
+                    {
+                        context.Response.Redirect("/board-games/" + context.Request.QueryString.ToString());
+                        return;
+                    }
+                    if (context.Request.Path.Equals("/board-games/", StringComparison.OrdinalIgnoreCase))
+                        context.Request.Path = "/board-games/index.html";
+                    await next();
+                });
+
                 applicationBuilder.UseRouting();
                 applicationBuilder.UseMiddleware<RequestLoggingMiddleware>();
 

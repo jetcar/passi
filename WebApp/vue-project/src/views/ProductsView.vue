@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+const { locale } = useI18n()
 
 type Action = { href: string; labelKey: string; icon: string; className: string; route?: boolean }
 type Product = {
@@ -90,6 +93,19 @@ onMounted(() => {
     <section class="products-section py-5">
       <div class="container">
         <div class="row g-4">
+          <div class="col-lg-6">
+            <div class="product-card h-100">
+              <div class="product-header">
+                <div class="product-icon bg-warning text-dark"><i class="bi bi-dice-5"></i></div>
+                <h3 class="product-title">Passi Table</h3>
+                <span class="badge bg-warning text-dark">{{ $t('products.badges.inDevelopment') }}</span>
+              </div>
+              <div class="product-body">
+                <p class="product-description">{{ locale === 'ru' ? 'Стройте дороги и города из тайлов на общем экране. Подключайте телефоны по QR, выбирайте размещение и поворот, ставьте человечков — платформа посчитает очки.' : 'Build roads and cities, one tile at a time, on your shared TV screen. Join by QR, choose a placement and rotation, and claim features with your meeples. The platform keeps score.' }}</p>
+                <a href="/board-games/" class="btn btn-dark">{{ locale === 'ru' ? 'Посмотреть идею и записаться ↗' : 'See the idea and join early access ↗' }}</a>
+              </div>
+            </div>
+          </div>
           <div v-for="product in products" :key="product.key" class="col-lg-6">
             <div class="product-card h-100">
               <div class="product-header">

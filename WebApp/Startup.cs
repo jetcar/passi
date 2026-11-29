@@ -16,6 +16,7 @@ using Google.Cloud.Diagnostics.Common;
 using WebApp.Services;
 using WebApp.Middleware;
 using WebApp.News;
+using WebApp.BoardGames;
 
 namespace WebApp
 {
@@ -47,6 +48,7 @@ namespace WebApp
             services.AddScoped<NewsService>();
             services.AddSingleton<NewsAdmins>();
             services.AddSingleton<NewsReactionRateLimiter>();
+            services.AddSingleton<BoardGameInterestRateLimiter>();
 
             // Use PostgreSQL only for long-term static data (DataProtectionKeys)
             services.AddDataProtection()

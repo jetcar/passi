@@ -9,7 +9,7 @@ The address without a trailing slash redirects to `/board-games/`.
 During Vite development, open `/board-games/index.html` explicitly.
 
 English is the default. The page also has a Russian language selector and supports
-`?lang=en` and `?lang=ru`. The English video is an animation using prototype game
+`?lang=en` and `?lang=ru`. The 40-second English platform video is an animation using prototype game
 assets, not a gameplay recording. Its source is in `videos/board-games/`.
 
 ## Interest form contract
@@ -55,3 +55,14 @@ The normal main-branch workflow invokes a broader destructive deployment script;
 this scoped release uses a `[skip ci]` commit. Future regular image builds include
 these committed sources. A patched running container is not a newly pushed
 registry image.
+
+## Platform video revision
+
+The landing uses media/platform-en.mp4 and media/platform-poster.png. Previous
+video assets remain available. The animation presents a multi-game library,
+automatic setup, rules, hints and a planned photo/rules-to-game workflow. AI scenes
+are labelled PLANNED FEATURE / CONCEPT. This is a product vision animation, not
+a screen recording; it has English on-screen text and no audio.
+
+This static update requires no container restart. Its backup is
+board-games-before-platform-video.tar in the protected release directory.

@@ -30,3 +30,9 @@ rtk ffmpeg -hide_banner -loglevel error -y -i out/passi-table-tiles-en.mp4 -c:v 
 ```
 
 Deliverables are in `out/` and use the `passi-table-tiles-en` prefix.
+
+## Platform promo
+
+The latest landing uses the 40-second platform promo. See
+[README.platform.en.md](README.platform.en.md) for its source and rebuild commands.
+The original tile-game composition and scripts are retained.

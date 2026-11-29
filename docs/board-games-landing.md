@@ -3,7 +3,9 @@
 Public URL: `https://passi.cloud/board-games/`
 
 Source: `WebApp/vue-project/public/board-games/`. Vite copies this directory to
-`WebApp/wwwroot/board-games/`; ASP.NET default-file middleware serves its index.
+`WebApp/wwwroot/board-games/`. A narrow rewrite before endpoint routing serves its
+index, avoiding the SPA fallback that otherwise captures extensionless paths.
+The address without a trailing slash redirects to `/board-games/`.
 During Vite development, open `/board-games/index.html` explicitly.
 
 English is the default. The page also has a Russian language selector and supports

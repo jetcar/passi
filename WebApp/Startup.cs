@@ -83,8 +83,8 @@ namespace WebApp
                 {
                     options.LoginPath = "/login";
                     options.LogoutPath = "/logout";
-                    options.ExpireTimeSpan = TimeSpan.FromMinutes(50);
-                    options.SlidingExpiration = false;
+                    options.ExpireTimeSpan = TimeSpan.FromDays(30);
+                    options.SlidingExpiration = true;
                 });
 
             // Internal hop to OpenIDC, same trust model as MyRestClient.

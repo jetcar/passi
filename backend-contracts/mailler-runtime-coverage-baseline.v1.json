@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "scope": "Mailler.Api runtime only; schema initializer/migrations excluded; separate from eleven core assemblies",
+  "settingsSha256": "39dd80f3f0bc842c4232b4b2496f36babe7ea65fa3673c68583b0abc682e6d0f",
+  "settings": "backend-contracts/mailler-api-coverage.runsettings",
+  "excludedSourcePatterns": [
+    "**/DatabaseInitializationService.cs,**/Migrations/**"
+  ],
+  "reportSha256": "8ab00b3ff69db4478c393357071b7e5f8cea2c2e89153fa4c539ac6cdd28791e",
+  "report": "E:\\repo\\passi\\MaillerContractTests\\TestResults\\mailler-read-parity-96198c1539a74d5f943cd6185234687b\\dotnet\\5bd74352-1eec-423e-965f-e689c9e4d415\\coverage.cobertura.xml",
+  "linesValid": 1761,
+  "branchesValid": 498,
+  "assemblies": [
+    {
+      "assembly": "Mailler.Api",
+      "uniqueSourceLines": 1761
+    }
+  ],
+  "sourceSha256": {
+    "Mailler/backend-dotnet/Mailler.Api/Program.cs": "13f74c059cbaeccde1d9f08b56b1fa585901bac6b2b7465356d8bddbe98217b0",
+    "Mailler/backend-dotnet/Mailler.Api/Services/AppUrlBuilder.cs": "a803ea4e97ab166140e4504ba8c9b4640a308c28b9e6f73236f3af308a8ebaf3",
+    "Mailler/backend-dotnet/Mailler.Api/Services/CurrentUserAccessor.cs": "526596dbd618812bc267ce66e3455bfc022648d68a87479d36438995c51b3b25",
+    "Mailler/backend-dotnet/Mailler.Api/Services/ImportWorkflowService.cs": "a6a97514b1f61b2905d535411cc98322ccaa640fe9f234a3d027e87e2bc27511",
+    "Mailler/backend-dotnet/Mailler.Api/Services/LocalSmtpSendService.cs": "b04544d1428a8961a8d402fe42161a4392a24b8749ebb2fae8aa2a864bd52621",
+    "Mailler/backend-dotnet/Mailler.Api/Services/SmtpReceiveHostedService.cs": "68553cf931ae37df17fa4c47aec2cad726c71af1978d4fb6136aac460a3b429e",
+    "Mailler/backend-dotnet/Mailler.Api/Services/UserProvisioningService.cs": "49b67b89b1b0a0cebaa5588560272e4d16ca45d6ee27c5f468762329fc27e7eb",
+    "Mailler/backend-dotnet/Mailler.Api/Models/EmailAccount.cs": "515b1c574f93f0883aba4123b3935c44f9b2b4bb4feda23940d798efdd9b9d21",
+    "Mailler/backend-dotnet/Mailler.Api/Models/Message.cs": "d17b4959511de485bdc6e4c66ec41d134dc2ae07b92ab83a3e84442ae9027e41",
+    "Mailler/backend-dotnet/Mailler.Api/Models/Setting.cs": "60bc1125e89c16fc98746358eea53cbc9c2f0e78939482be62c5311ffcdc488d",
+    "Mailler/backend-dotnet/Mailler.Api/Models/User.cs": "2bf724ac1e08c77c1eb708aeec633db9dc461f6de080af859a39461b24991354",
+    "Mailler/backend-dotnet/Mailler.Api/Data/MaillerDbContext.cs": "e334caa44f3e7350c19a5e6eef5cfc9eb75e8ef41320840dec304265b05ecc62",
+    "Mailler/backend-dotnet/Mailler.Api/Controllers/AccountsController.cs": "f081a358b4ade54fe35d0cba97065be4394fb808dcac9ce8bcf778341295fefa",
+    "Mailler/backend-dotnet/Mailler.Api/Controllers/AuthController.cs": "96ce54b2a2047a4d3a4b9dab31a0d8135d3d31ace15dd59cc4c91e0606cfa162",
+    "Mailler/backend-dotnet/Mailler.Api/Controllers/HealthController.cs": "389eebae2cce6f0c3aa266a26893a0c9370e18dabb3423486912901e715347b0",
+    "Mailler/backend-dotnet/Mailler.Api/Controllers/MessagesController.cs": "2a41363729dfa6e0719099de6864be976ef9773254df0050aa6a12c5283ddb8b",
+    "Mailler/backend-dotnet/Mailler.Api/Configuration/RuntimeOptions.cs": "16c4a0dc945d8114ed29224b3a6d4943344fd367e8c3d45e45483305bf858ff4"
+  },
+  "excludedFirstPartyBackends": [
+    "Eleven core assemblies: separately measured by core-runtime baseline v2",
+    "SampleApi: sample host, unmeasured"
+  ],
+  "exclusions": [
+    "Test assemblies",
+    "Rust",
+    "Client code",
+    "Third-party/framework assemblies",
+    "GeneratedCodeAttribute"
+  ],
+  "comparisonRule": "Compare only the same settings, assembly inventory and source hashes. Source changes require an explicit versioned rebaseline. Never silently expand this denominator."
+}

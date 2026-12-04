@@ -1,0 +1,516 @@
+use std::borrow::Cow;
+use std::str;
+
+use crate::ctype::{ispunct, isspace, isspace_char};
+use crate::entity;
+use crate::matchers::cr_or_lf_matcher;
+use crate::parser::AutolinkType;
+
+#[derive(PartialEq, Eq)]
+pub enum Case {
+    Preserve,
+    Fold,
+}
+
+pub fn unescape(s: &mut String) {
+    // SAFETY: we only shift over backslash characters.
+    // All other USVs are passed through.
+    let b = unsafe { s.as_mut_vec() };
+    let mut r = 0;
+    let mut w = 0;
+
+    while r < b.len() {
+        if b[r] == b'\\' && b.get(r + 1).is_some_and(|c| ispunct(*c)) {
+            r += 1;
+        }
+
+        b[w] = b[r];
+
+        r += 1;
+        w += 1;
+    }
+
+    b.truncate(w);
+}
+
+pub fn clean_autolink(mut url: &str, kind: AutolinkType) -> Cow<'_, str> {
+    url = trim_slice(url);
+
+    if url.is_empty() {
+        return "".into();
+    }
+
+    if kind == AutolinkType::Email {
+        let mut buf = String::with_capacity(url.len() + "mailto:".len());
+        buf.push_str("mailto:");
+        buf.push_str(&entity::unescape_html(url));
+        buf.into()
+    } else {
+        entity::unescape_html(url).into()
+    }
+}
+
+/// Applies whitespace rules to code matched in backtick delimiters:
+/// - Newlines are replaced with whitespace
+/// - One space at the beginning and end are removed when both are present
+///   and the text contains non-space characters
+pub fn normalize_code(v: &str) -> Cow<'_, str> {
+    let mut starts_with_space = false;
+    let mut ends_with_space = false;
+    let mut contains_nonspace = false;
+    let mut contains_newline = false;
+
+    for (idx, c) in v.bytes().enumerate() {
+        let is_space = c == b' ' || c == b'\n';
+
+        if idx == 0 {
+            starts_with_space = is_space;
+        }
+        if idx + 1 == v.len() {
+            ends_with_space = is_space;
+        }
+
+        match c {
+            b'\n' => contains_newline = true,
+            b' ' => {}
+            _ => contains_nonspace = true,
+        };
+    }
+
+    let trimmed = if contains_nonspace && starts_with_space && ends_with_space {
+        &v[1..v.len() - 1]
+    } else {
+        v
+    };
+
+    if contains_newline {
+        // This might end up doing extra work if newlines were only seen at the
+        // start or end of the code fence. ¯\_(ツ)_/¯
+        trimmed.replace('\n', " ").into()
+    } else {
+        trimmed.into()
+    }
+}
+
+pub fn line_endings_to_spaces(v: &str) -> Cow<'_, str> {
+    if v.contains(['\r', '\n']) {
+        v.replace("\r\n", " ").replace(['\r', '\n'], " ").into()
+    } else {
+        v.into()
+    }
+}
+
+pub fn remove_trailing_blank_lines(line: &mut String) {
+    line.truncate(trailing_blank_lines_pos(line));
+}
+
+pub fn remove_trailing_blank_lines_slice(line: &str) -> &str {
+    &line[..trailing_blank_lines_pos(line)]
+}
+
+fn trailing_blank_lines_pos(line: &str) -> usize {
+    let size = line.len();
+
+    let Some(trailing_blank_bytes) = line
+        .bytes()
+        .rev()
+        .position(|ch| !is_line_end_byte(ch) && !is_space_or_tab(ch))
+    else {
+        // Input was empty or entirely blank.
+        return 0;
+    };
+
+    let last_nonblank = size - trailing_blank_bytes;
+
+    if let Some(pos) = line[last_nonblank..].bytes().position(is_line_end_byte) {
+        last_nonblank + pos
+    } else {
+        size
+    }
+}
+
+pub fn is_line_end_byte(ch: u8) -> bool {
+    matches!(ch, b'\n' | b'\r')
+}
+
+pub fn is_space_or_tab(ch: u8) -> bool {
+    matches!(ch, b'\t' | b' ')
+}
+
+fn is_space_or_tab_char(ch: char) -> bool {
+    matches!(ch, '\t' | ' ')
+}
+
+pub fn is_blank_to_line_end(s: &str) -> bool {
+    for c in s.bytes() {
+        match c {
+            c if is_line_end_byte(c) => return true,
+            c if is_space_or_tab(c) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Chop any trailing sequence of `#` characters from an ATX heading line.
+///
+/// Returns the possibly-chopped line and a boolean indicating whether
+/// trailing hashes were removed (i.e. the heading had a closing sequence).
+pub fn chop_trailing_hashes(mut line: &str) -> (&str, bool) {
+    line = rtrim_slice(line);
+
+    let size: usize = line.len();
+    let rpos = line.bytes().rev().position(|ch| ch != b'#');
+
+    match rpos {
+        Some(rpos) if rpos > 0 && line[..(size - rpos)].ends_with(is_space_or_tab_char) => {
+            (rtrim_slice(&line[..(size - rpos)]), true)
+        }
+        _ => (line, false),
+    }
+}
+
+pub fn trim(line: &mut String) {
+    ltrim(line);
+    rtrim(line);
+}
+
+pub fn ltrim(line: &mut String) -> usize {
+    let spaces = ltrim_count(line);
+    line.drain(..spaces);
+    spaces
+}
+
+pub fn rtrim(line: &mut String) -> usize {
+    let spaces = rtrim_count(line);
+    line.drain((line.len() - spaces)..);
+    spaces
+}
+
+pub fn ltrim_count(line: &str) -> usize {
+    line.bytes()
+        .position(|ch| !isspace(ch))
+        .unwrap_or(line.len())
+}
+
+pub fn rtrim_count(line: &str) -> usize {
+    line.bytes()
+        .rev()
+        .position(|ch| !isspace(ch))
+        .unwrap_or(line.len())
+}
+
+pub fn remove_from_start(s: &mut String, n: usize) {
+    s.drain(..n);
+}
+
+pub fn ltrim_slice(i: &str) -> &str {
+    // Compared to upstream, this additionally trims U+000C FORM FEED.
+    i.trim_start_matches(isspace_char)
+}
+
+pub fn rtrim_slice(i: &str) -> &str {
+    i.trim_end_matches(isspace_char)
+}
+
+pub fn rtrim_cow(s: &mut Cow<str>) {
+    match s {
+        Cow::Borrowed(str) => *str = rtrim_slice(str),
+        Cow::Owned(string) => {
+            rtrim(string);
+        }
+    }
+}
+
+pub fn trim_slice(i: &str) -> &str {
+    rtrim_slice(ltrim_slice(i))
+}
+
+pub fn trim_cow(s: &mut Cow<str>) {
+    match s {
+        Cow::Borrowed(str) => *str = trim_slice(str),
+        Cow::Owned(string) => trim(string),
+    }
+}
+
+pub fn clean_url(url: &str) -> Cow<'static, str> {
+    let url = trim_slice(url);
+
+    if url.is_empty() {
+        return "".into();
+    }
+
+    let mut b = entity::unescape_html(url);
+    unescape(&mut b);
+    b.into()
+}
+
+pub fn clean_title(title: &str) -> Cow<'static, str> {
+    let title_len = title.len();
+    if title_len == 0 {
+        return "".into();
+    }
+
+    let bytes = title.as_bytes();
+    let first = bytes[0];
+    let last = bytes[title_len - 1];
+
+    let mut b = if (first == b'\'' && last == b'\'')
+        || (first == b'(' && last == b')')
+        || (first == b'"' && last == b'"')
+    {
+        entity::unescape_html(&title[1..title_len - 1])
+    } else {
+        entity::unescape_html(title)
+    };
+
+    unescape(&mut b);
+    b.into()
+}
+
+pub fn normalize_label(i: &str, casing: Case) -> String {
+    let i = trim_slice(i);
+
+    let mut v = String::with_capacity(i.len());
+    let mut last_was_whitespace = false;
+    for c in i.chars() {
+        if c.is_whitespace() {
+            if !last_was_whitespace {
+                last_was_whitespace = true;
+                v.push(' ');
+            }
+        } else {
+            last_was_whitespace = false;
+            v.push(c);
+        }
+    }
+
+    if casing == Case::Fold {
+        caseless::default_case_fold_str(&v)
+    } else {
+        v
+    }
+}
+
+pub fn split_off_front_matter<'s>(mut s: &'s str, delimiter: &str) -> Option<(&'s str, &'s str)> {
+    s = trim_start_match(s, "\u{feff}");
+
+    if !s.starts_with(delimiter) {
+        return None;
+    }
+    let mut start = delimiter.len();
+    if s[start..].starts_with('\n') {
+        start += 1;
+    } else if s[start..].starts_with("\r\n") {
+        start += 2;
+    } else {
+        return None;
+    }
+
+    let closer = "\n".to_string() + delimiter;
+    s[start..]
+        .match_indices(&closer)
+        .find_map(|(n, _)| split_after_front_matter_closer(s, start + n + closer.len()))
+}
+
+fn split_after_front_matter_closer(s: &str, mut end: usize) -> Option<(&str, &str)> {
+    if end == s.len() {
+        return Some((s, ""));
+    }
+
+    end += if s[end..].starts_with('\n') {
+        1
+    } else if s[end..].starts_with("\r\n") {
+        2
+    } else {
+        return None;
+    };
+
+    end += if s[end..].starts_with('\n') {
+        1
+    } else if s[end..].starts_with("\r\n") {
+        2
+    } else {
+        0
+    };
+
+    Some((&s[..end], &s[end..]))
+}
+
+pub fn trim_start_match<'s>(s: &'s str, pat: &str) -> &'s str {
+    s.strip_prefix(pat).unwrap_or(s)
+}
+
+pub fn count_newlines(input: &str) -> (usize, usize) {
+    let bytes = input.as_bytes();
+    let matcher = cr_or_lf_matcher();
+    let mut matches = matcher.iter(bytes);
+    let mut num_lines = 0;
+    let mut last_line_start = 0;
+    while let Some(i) = matches.next() {
+        num_lines += 1;
+        last_line_start = i + 1;
+        if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            last_line_start += 1;
+            matches.advance_to(last_line_start);
+        }
+    }
+    let last_line_len = input.len() - last_line_start;
+    (num_lines, last_line_len)
+}
+
+pub fn lines_with_endings(input: &str) -> Vec<&str> {
+    let bytes = input.as_bytes();
+    let matcher = cr_or_lf_matcher();
+    let mut matches = matcher.iter(bytes);
+    let mut lines = vec![];
+    let mut line_start = 0;
+    while let Some(i) = matches.next() {
+        let mut line_end = i + 1;
+        if bytes[i] == b'\r' && bytes.get(line_end) == Some(&b'\n') {
+            line_end += 1;
+            matches.advance_to(line_end);
+        }
+        lines.push(&input[line_start..line_end]);
+        line_start = line_end;
+    }
+    if line_start < input.len() {
+        lines.push(&input[line_start..]);
+    }
+    lines
+}
+
+pub fn newlines_of(s: &str) -> usize {
+    if s.ends_with("\r\n") {
+        2
+    } else if s.ends_with('\r') || s.ends_with('\n') {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(feature = "phoenix_heex")]
+pub fn skip_quoted_string(s: &str, mut cursor: usize, quote_byte: u8) -> usize {
+    let bytes = s.as_bytes();
+    let len = s.len();
+    let mut escaped = false;
+
+    while cursor < len {
+        let byte = bytes[cursor];
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == quote_byte {
+            return cursor + 1;
+        }
+        cursor += 1;
+    }
+
+    cursor
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::{count_newlines, ltrim, normalize_code, normalize_label, split_off_front_matter};
+    use crate::strings::Case;
+
+    #[test]
+    fn normalize_code_handles_lone_newline() {
+        assert_eq!(normalize_code("\n"), " ");
+    }
+
+    #[test]
+    fn normalize_code_handles_lone_space() {
+        assert_eq!(normalize_code(" "), " ");
+    }
+
+    #[test]
+    fn front_matter() {
+        assert_eq!(
+            split_off_front_matter("---\nfoo: bar\n---\nHiiii", "---"),
+            Some(("---\nfoo: bar\n---\n", "Hiiii"))
+        );
+        assert_eq!(
+            split_off_front_matter(
+                "\u{feff}!@#\r\n\r\nfoo: !@# \r\nquux\n!@#\r\n\n\nYes!\n",
+                "!@#"
+            ),
+            Some(("!@#\r\n\r\nfoo: !@# \r\nquux\n!@#\r\n\n", "\nYes!\n"))
+        );
+        assert_eq!(
+            split_off_front_matter(
+                "\u{feff}!@#\r\n\r\nfoo: \n!@# \r\nquux\n!@#\r\n\n\nYes!\n",
+                "!@#"
+            ),
+            Some(("!@#\r\n\r\nfoo: \n!@# \r\nquux\n!@#\r\n\n", "\nYes!\n"))
+        );
+    }
+
+    #[test]
+    fn normalize_label_lowercase() {
+        assert_eq!(normalize_label("  Foo\u{A0}BAR  ", Case::Fold), "foo bar");
+        assert_eq!(normalize_label("  FooİBAR  ", Case::Fold), "fooi\u{307}bar");
+    }
+
+    #[test]
+    fn normalize_label_preserve() {
+        assert_eq!(
+            normalize_label("  Foo\u{A0}BAR  ", Case::Preserve),
+            "Foo BAR"
+        );
+        assert_eq!(normalize_label("  FooİBAR  ", Case::Preserve), "FooİBAR");
+    }
+
+    #[test]
+    fn normalize_label_fold_test() {
+        assert_eq!(normalize_label("Abc   \t\ndef", Case::Preserve), "Abc def");
+        assert_eq!(normalize_label("Abc   \t\ndef", Case::Fold), "abc def");
+        assert_eq!(normalize_label("Straẞe", Case::Preserve), "Straẞe");
+        assert_eq!(normalize_label("Straẞe", Case::Fold), "strasse");
+    }
+
+    #[test]
+    fn ltrim_ok() {
+        let mut s: String;
+
+        s = "okay".to_string();
+        ltrim(&mut s);
+        assert_eq!(s, "okay");
+
+        s = "   okay".to_string();
+        ltrim(&mut s);
+        assert_eq!(s, "okay");
+    }
+
+    #[test]
+    fn count_newlines_ok() {
+        assert_eq!((0, 7), count_newlines("abcdefg"));
+        assert_eq!((2, 0), count_newlines("abc\ndefg\n"));
+        assert_eq!((3, 2), count_newlines("abc\rde\nfg\nhi"));
+    }
+
+    #[test]
+    fn count_newlines_handles_crlf_and_utf8() {
+        for (input, expected) in [
+            ("", (0, 0)),
+            ("\r", (1, 0)),
+            ("\n", (1, 0)),
+            ("\r\n", (1, 0)),
+            ("\r\r\n\n\r", (4, 0)),
+            ("é\r\n中文", (1, 6)),
+            ("é\r\n中文\r\n", (2, 0)),
+        ] {
+            assert_eq!(count_newlines(input), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn count_newlines_handles_crlf_at_scan_boundaries() {
+        for prefix_len in 0..128 {
+            let input = format!("{}\r\n\r\n\né", "x".repeat(prefix_len));
+            assert_eq!(count_newlines(&input), (3, 2), "{prefix_len}");
+        }
+    }
+}

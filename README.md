@@ -38,6 +38,13 @@ the challenge with a device certificate, which can be protected by a PIN or fing
 
 The backend targets .NET 10 (`passi.sln`).
 
+### Rust migration (in progress)
+
+`backend-rust/` and the shared contract tests are a review snapshot of the local
+rewrite. See [PR status and verification](docs/rust-migration-pr.md) for current
+integration blockers and the distinction between historical parity evidence and
+the current `main` base.
+
 ## Running
 
 ### Production-style stack (Docker Compose)

@@ -4,7 +4,10 @@ services:
     image: 'postgres:15.20-trixie'
     container_name: postgres
     networks:
-      - database_net
+      database_net: {}
+      # Finance uses the shared PostgreSQL through this persistent network alias.
+      finance_private:
+        aliases: [finance-db]
     env_file:
       - ../passi_config/dev.env
     volumes:
@@ -177,6 +180,9 @@ services:
       - net.ipv4.conf.all.src_valid_mark=1
     restart: unless-stopped
 networks:
+  finance_private:
+    external: true
+    name: finance_private
   haproxy_net:
     driver: bridge
   database_net:

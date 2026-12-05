@@ -1,0 +1,233 @@
+{
+  "schemaVersion": 1,
+  "pkce": [
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "valid": true,
+      "name": "rfc7636-s256",
+      "method": "S256"
+    },
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXkx",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "valid": false,
+      "name": "wrong-verifier",
+      "method": "S256"
+    },
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM=",
+      "valid": false,
+      "name": "padded-challenge",
+      "method": "S256"
+    },
+    {
+      "verifier": "synthetic-verifier",
+      "challenge": "synthetic-verifier",
+      "valid": true,
+      "name": "plain",
+      "method": "plain"
+    },
+    {
+      "verifier": "synthetic-verifier",
+      "challenge": "Synthetic-verifier",
+      "valid": false,
+      "name": "plain-case-sensitive",
+      "method": "plain"
+    },
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "valid": false,
+      "name": "method-case-sensitive",
+      "method": "s256"
+    },
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "valid": false,
+      "name": "missing-method",
+      "method": null
+    },
+    {
+      "verifier": null,
+      "challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+      "valid": false,
+      "name": "missing-verifier",
+      "method": "S256"
+    },
+    {
+      "verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
+      "challenge": "",
+      "valid": false,
+      "name": "empty-challenge",
+      "method": "S256"
+    },
+    {
+      "name": "empty-method",
+      "verifier": "synthetic",
+      "challenge": "synthetic",
+      "method": "",
+      "valid": false
+    },
+    {
+      "name": "unsupported-method",
+      "verifier": "synthetic",
+      "challenge": "synthetic",
+      "method": "SHA256",
+      "valid": false
+    },
+    {
+      "name": "empty-verifier",
+      "verifier": "",
+      "challenge": "synthetic",
+      "method": "plain",
+      "valid": false
+    },
+    {
+      "name": "missing-challenge",
+      "verifier": "synthetic",
+      "challenge": null,
+      "method": "plain",
+      "valid": false
+    },
+    {
+      "name": "legacy-ascii-utf16-fallback",
+      "verifier": "é😀",
+      "challenge": "oDsiHGxurnEiylFpXUVtUiLlJIiRNjlJRLL5djtINhU",
+      "method": "S256",
+      "valid": true
+    }
+  ],
+  "clientSecrets": [
+    {
+      "hash": "eabfbee50f3df345e6e98d1674f5380bbe59b44e9e559c192beef22c75162892",
+      "valid": true,
+      "secret": "synthetic-client-secret-01",
+      "name": "sha256-utf8"
+    },
+    {
+      "hash": "eabfbee50f3df345e6e98d1674f5380bbe59b44e9e559c192beef22c75162892",
+      "valid": false,
+      "secret": "synthetic-client-secret-01x",
+      "name": "wrong-secret"
+    },
+    {
+      "hash": "EABFBEE50F3DF345E6E98D1674F5380BBE59B44E9E559C192BEEF22C75162892",
+      "valid": false,
+      "secret": "synthetic-client-secret-01",
+      "name": "uppercase-hash"
+    },
+    {
+      "hash": "abfbee50f3df345e6e98d1674f5380bbe59b44e9e559c192beef22c75162892",
+      "valid": false,
+      "secret": "synthetic-client-secret-01",
+      "name": "short-hash"
+    },
+    {
+      "hash": "eabfbee50f3df345e6e98d1674f5380bbe59b44e9e559c192beef22c75162892",
+      "valid": false,
+      "secret": null,
+      "name": "missing-secret"
+    },
+    {
+      "hash": "eabfbee50f3df345e6e98d1674f5380bbe59b44e9e559c192beef22c75162892",
+      "valid": false,
+      "secret": "",
+      "name": "empty-secret"
+    },
+    {
+      "hash": null,
+      "valid": false,
+      "secret": "synthetic-client-secret-01",
+      "name": "missing-hash"
+    },
+    {
+      "name": "empty-hash",
+      "secret": "synthetic",
+      "hash": "",
+      "valid": false
+    },
+    {
+      "name": "unicode-utf8",
+      "secret": "synthetic-Õun-密碼",
+      "hash": "72d4088a4599805faf29245bc861cdc63f2be7b71119485560b3567070e00fb5",
+      "valid": true
+    }
+  ],
+  "redis": [
+    {
+      "stored": "\"{\\\"Code\\\":\\\"synthetic-code-01\\\",\\\"ClientId\\\":\\\"pc_synthetic\\\",\\\"Subject\\\":\\\"synthetic-user\\\",\\\"RedirectUri\\\":\\\"https://client.example/callback?x=1&y=2\\\",\\\"Scopes\\\":[\\\"openid\\\",\\\"profile\\\",\\\"offline_access\\\"],\\\"ExpiresAt\\\":\\\"2030-01-02T03:04:05Z\\\",\\\"CodeChallenge\\\":\\\"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\\\",\\\"CodeChallengeMethod\\\":\\\"S256\\\",\\\"Nonce\\\":null,\\\"Claims\\\":{\\\"name\\\":\\\"Alice \\\\\\\"Example\\\\\\\"\\\\nÕun\\\",\\\"path\\\":\\\"C:\\\\\\\\synthetic\\\\\\\\path\\\",\\\"sub\\\":\\\"synthetic-user\\\"}}\"",
+      "key": "OpenIDC.Models.AuthorizationCode.oidc:authcode:synthetic-code-01",
+      "type": "OpenIDC.Models.AuthorizationCode",
+      "name": "authorization-code",
+      "payload": {
+        "Code": "synthetic-code-01",
+        "ClientId": "pc_synthetic",
+        "Subject": "synthetic-user",
+        "RedirectUri": "https://client.example/callback?x=1&y=2",
+        "Scopes": [
+          "openid",
+          "profile",
+          "offline_access"
+        ],
+        "ExpiresAt": "2030-01-02T03:04:05Z",
+        "CodeChallenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        "CodeChallengeMethod": "S256",
+        "Nonce": null,
+        "Claims": {
+          "name": "Alice \"Example\"\nÕun",
+          "path": "C:\\synthetic\\path",
+          "sub": "synthetic-user"
+        }
+      }
+    },
+    {
+      "stored": "\"{\\\"Token\\\":\\\"synthetic-refresh-01\\\",\\\"ClientId\\\":\\\"pc_synthetic\\\",\\\"Subject\\\":\\\"synthetic-user\\\",\\\"Scopes\\\":[\\\"openid\\\",\\\"offline_access\\\"],\\\"ExpiresAt\\\":\\\"2030-01-03T03:04:05Z\\\",\\\"Claims\\\":{\\\"sub\\\":\\\"synthetic-user\\\",\\\"email\\\":\\\"user@example.test\\\"}}\"",
+      "key": "OpenIDC.Models.RefreshToken.oidc:refresh:synthetic-refresh-01",
+      "type": "OpenIDC.Models.RefreshToken",
+      "name": "refresh-token",
+      "payload": {
+        "Token": "synthetic-refresh-01",
+        "ClientId": "pc_synthetic",
+        "Subject": "synthetic-user",
+        "Scopes": [
+          "openid",
+          "offline_access"
+        ],
+        "ExpiresAt": "2030-01-03T03:04:05Z",
+        "Claims": {
+          "sub": "synthetic-user",
+          "email": "user@example.test"
+        }
+      }
+    },
+    {
+      "stored": "\"{\\\"Code\\\":\\\"synthetic-code-01\\\",\\\"ClientId\\\":\\\"pc_synthetic\\\",\\\"Subject\\\":\\\"synthetic-user\\\",\\\"RedirectUri\\\":\\\"https://client.example/callback?x=1&y=2\\\",\\\"Scopes\\\":[\\\"openid\\\",\\\"profile\\\",\\\"offline_access\\\"],\\\"ExpiresAt\\\":\\\"2030-01-02T03:04:05.1234567Z\\\",\\\"CodeChallenge\\\":\\\"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\\\",\\\"CodeChallengeMethod\\\":\\\"S256\\\",\\\"Nonce\\\":null,\\\"Claims\\\":{\\\"name\\\":\\\"Alice \\\\\\\"Example\\\\\\\"\\\\nÕun\\\",\\\"path\\\":\\\"C:\\\\\\\\synthetic\\\\\\\\path\\\",\\\"sub\\\":\\\"synthetic-user\\\"}}\"",
+      "key": "OpenIDC.Models.AuthorizationCode.oidc:authcode:synthetic-code-01",
+      "type": "OpenIDC.Models.AuthorizationCode",
+      "name": "authorization-code-fractional-expiry",
+      "payload": {
+        "Code": "synthetic-code-01",
+        "ClientId": "pc_synthetic",
+        "Subject": "synthetic-user",
+        "RedirectUri": "https://client.example/callback?x=1&y=2",
+        "Scopes": [
+          "openid",
+          "profile",
+          "offline_access"
+        ],
+        "ExpiresAt": "2030-01-02T03:04:05.1234567Z",
+        "CodeChallenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        "CodeChallengeMethod": "S256",
+        "Nonce": null,
+        "Claims": {
+          "name": "Alice \"Example\"\nÕun",
+          "path": "C:\\synthetic\\path",
+          "sub": "synthetic-user"
+        }
+      }
+    }
+  ]
+}

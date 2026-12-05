@@ -76,7 +76,7 @@ services:
     environment:
       # DOMAIN remains the certificate directory name used by renewal/deployment.
       DOMAIN: passi.cloud
-      CERTBOT_DOMAINS: passi.cloud mail.passi.cloud www.passi.cloud finance.passi.cloud
+      CERTBOT_DOMAINS: passi.cloud mail.passi.cloud www.passi.cloud finance.passi.cloud codex.passi.cloud
     networks:
       - haproxy_net
     restart: unless-stopped

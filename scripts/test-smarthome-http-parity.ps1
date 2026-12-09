@@ -35,7 +35,7 @@ try {
     if($port -le 1024 -or $port -eq 5432){throw 'Unsafe SmartHome PostgreSQL port'}
     $ready=$false
     for($i=0;$i -lt 60;$i++){
-        & rtk docker exec $container pg_isready -U passi_contract -d $database 2>$null|Out-Null
+        & rtk docker exec $container psql -U passi_contract -d $database -c 'select 1' 2>$null|Out-Null
         if($LASTEXITCODE -eq 0){$ready=$true;break};Start-Sleep -Milliseconds 500
     }
     if(!$ready){throw 'SmartHome PostgreSQL did not become ready'}
@@ -61,7 +61,7 @@ try {
     if($clonePort -le 1024 -or $clonePort -eq 5432 -or $clonePort -eq $port){throw 'Unsafe clone PostgreSQL port'}
     $cloneReady=$false
     for($i=0;$i -lt 60;$i++){
-        & rtk docker exec $cloneContainer pg_isready -U passi_contract -d $database 2>$null|Out-Null
+        & rtk docker exec $cloneContainer psql -U passi_contract -d $database -c 'select 1' 2>$null|Out-Null
         if($LASTEXITCODE -eq 0){$cloneReady=$true;break};Start-Sleep -Milliseconds 500
     }
     if(!$cloneReady){throw 'Clone PostgreSQL did not become ready'}

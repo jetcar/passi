@@ -1,9 +1,5 @@
 # Passi Smart Home v1 — контракт для C:\repo\xiaomi-local-home
 
-Расширение для облачного редактора расписаний описано отдельно:
-[контракт ExchangeSchedule](smart-home-schedule-agent-contract.md). Оно включается
-агентом явно, не меняет power.set и требует обновления локального адаптера.
-
 Облачная реализация находится в этом репозитории; документ не означает, что она уже развёрнута.
 Production не изменялся. Перед подключением потребуется отдельно согласованный выпуск облачной части.
 Первоначальная облачная реализация не изменяла локальный проект. Расширение
@@ -73,37 +69,22 @@ Tuya/Midea, не объявлять управляемыми.
 Токен агента не является пользовательским access token. Пользовательский токен не подходит к hub,
 агентский — к пользовательским HTTP endpoint.
 
-## Транспорт и аутентификация
+## Транспорт и аутентификация (HTTP POST, без SignalR/WebSocket)
 
-- SignalR JSON protocol v1, только WebSocket: `wss://passi.cloud/passiapi/api/smarthome/agent/hub`.
-- В .NET URL для `HubConnectionBuilder.WithUrl` начинается с `https://`; транспорт сам использует WSS.
-- Обязателен `Authorization: Bearer <token>` в заголовке WebSocket upgrade. Никаких секретов в query.
-  Query `access_token` отклоняется. HTTPS и стандартная проверка сертификата обязательны.
-- `.NET Microsoft.AspNetCore.SignalR.Client`, `HttpTransportType.WebSockets`, `SkipNegotiation = true`.
-  Пример настройки (token уже прочитан из закрытого локального хранилища):
-
-  ```csharp
-  var connection = new HubConnectionBuilder()
-      .WithUrl("https://passi.cloud/passiapi/api/smarthome/agent/hub", options =>
-      {
-          options.Transports = HttpTransportType.WebSockets;
-          options.SkipNegotiation = true;
-          options.Headers["Authorization"] = "Bearer " + token;
-      })
-      .Build();
-  ```
-
-  Не включать автоматические повторы вызовов команд. При ротации пересоздать HubConnection с новым
-  заголовком. Входящее управление дома/идентификатор владельца в URL или аргументах hub отсутствуют:
-  дом выводится из проверенного токена. Не использовать браузерный SignalR-клиент для агента.
-- Единственный прикладной метод: `InvokeAsync<ExchangeResponse>("Exchange", request, cancellationToken)`.
-  Сервер не вызывает произвольные методы агента и не передаёт URL, HTTP-запросы или shell-команды.
+- Обычный HTTPS POST JSON поверх TLS без SignalR и без WebSocket (`/agent/hub` удалён):
+  - `POST https://passi.cloud/passiapi/api/smarthome/agent/connect` — открыть сессию (`200 {"connectionId":"...","serverTime":"..."}`).
+  - `POST https://passi.cloud/passiapi/api/smarthome/agent/exchange` — обмен снимком устройств и команд `power.set`.
+  - `POST https://passi.cloud/passiapi/api/smarthome/agent/exchange-schedule` — обмен снимком и командами расписаний по одному устройству.
+  - `POST https://passi.cloud/passiapi/api/smarthome/agent/disconnect` — best-effort завершение сессии (`204 No Content`).
+- Обязателен `Authorization: Bearer <token>` в заголовке каждого запроса; для `/exchange`, `/exchange-schedule` и `/disconnect` обязателен также заголовок `X-Agent-Connection-Id: <connectionId>`.
+  Никаких секретов в query. Query `access_token` отклоняется. HTTPS и стандартная проверка сертификата обязательны, редиректы отключены.
+- Дом и владелец выводятся на сервере из проверенного токена; ретраи команд и параллельные `exchange` запрещены.
 - Вызов каждые 5 секунд, без параллельных Exchange. Каждый вызов отправляет полный список
-  зарегистрированных устройств и состояние, затем получает команды. Heartbeat SignalR не заменяет Exchange.
-- Максимальный размер сообщения 64 KiB, устройств 32, результатов за вызов 64.
+  зарегистрированных устройств и состояние, затем получает команды.
+- Максимальный размер HTTP-тела 64 KiB, устройств 32, результатов за вызов 64.
   Максимум 10 домашних серверов. Строки id/name/model/errorCode не более 80 символов.
 - Сервер онлайн, пока Exchange был не более 20 секунд назад; показания актуальны не более 30 секунд.
-  При разрыве соединения статус меняется сразу после обнаружения разрыва, иначе — по истечении lease.
+  При `/agent/disconnect` статус меняется сразу, иначе — по истечении lease.
 
 ## Exchange: запрос
 
@@ -216,10 +197,12 @@ HTTP возвращает `{ "error": "code" }` для ошибок домена
 409 — конфликт состояния; 400 — неверные данные; 429 — превышение лимита. Тело может отсутствовать
 при отказе middleware/authentication. Не зависеть от текста framework exceptions.
 
-Hub выдаёт SignalR invocation error с кодом: `invalid_agent`, `forbidden`, `connection_replaced`,
-`invalid_or_stale_snapshot`, `invalid_devices`, `invalid_device`, `invalid_result`, `duplicate_result`,
-`unknown_command`, `command_connection_mismatch`. При 401/403 сервер закрывает соединение.
-Неверная схема JSON/слишком большое сообщение может привести к стандартной ошибке SignalR/закрытию.
+Ошибки агента приходят как JSON `{ "error": "code" }` с HTTP-статусами:
+`401` (`invalid_agent`), `403` (`forbidden`), `404` (`unknown_command`),
+`409` (`connection_replaced`, `command_operation_mismatch`, `command_connection_mismatch`, `home_offline_or_stale`,
+`invalid_or_stale_snapshot`, `stale_schedule_version`, `schedule_version_content_conflict`, `runtime_revision_conflict`, `schedule_cache_limit`, `schedule_not_supported`),
+`400` (`invalid_connection`, `invalid_request`, `invalid_devices`, `invalid_device`, `invalid_result`, `duplicate_result`).
+При 401/403 агент останавливает повторы (`registration_required`); при `connection_replaced` — останавливается; при 5xx/сетевой ошибке — уходит в `reconnecting`.
 
 - Сетевой сбой: reconnect с jitter и задержками примерно 1, 2, 5, 10, 30 секунд, максимум 30–60 секунд.
   Никакого busy loop. Первое подключение тоже может не состояться — локальный сервер продолжает работать.

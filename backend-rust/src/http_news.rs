@@ -2313,59 +2313,105 @@ fn bff_json_parse_error(bytes: &[u8], error: &serde_json::Error) -> String {
     bff_json_diagnostic(bytes, at, &message)
 }
 
-async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response {
-    let path = request.uri().path().trim_end_matches('/');
-    let parts: Vec<_> = path.split('/').collect();
-    let write = request.method() == Method::POST;
-    let mut bind_json = false;
-    let mut csrf_endpoint = false;
-    let relative = if request.method() == Method::GET && parts.len() == 3 {
-        String::new()
-    } else if request.method() == Method::GET
+fn smart_home_bff_route(
+    method: &Method,
+    path: &str,
+) -> Result<(String, bool, usize, bool), StatusCode> {
+    let parts: Vec<_> = path.trim_end_matches('/').split('/').collect();
+    let write = *method == Method::POST;
+    if *method == Method::GET && parts.len() == 3 {
+        return Ok((String::new(), false, 4096, false));
+    }
+    if *method == Method::GET
         && parts.len() == 4
         && (parts[3].eq_ignore_ascii_case("access") || parts[3].eq_ignore_ascii_case("csrf"))
     {
-        csrf_endpoint = parts[3].eq_ignore_ascii_case("csrf");
-        "access".to_owned()
-    } else if write && parts.len() == 4 && parts[3].eq_ignore_ascii_case("homes") {
-        bind_json = true;
-        "homes".to_owned()
-    } else if write
+        return Ok((
+            "access".to_owned(),
+            false,
+            4096,
+            parts[3].eq_ignore_ascii_case("csrf"),
+        ));
+    }
+    if write && parts.len() == 4 && parts[3].eq_ignore_ascii_case("homes") {
+        return Ok(("homes".to_owned(), true, 4096, false));
+    }
+    if write
         && parts
             .get(3)
             .is_some_and(|s| s.eq_ignore_ascii_case("homes"))
     {
         let Some(home) = parts.get(4).and_then(|s| Uuid::parse_str(s).ok()) else {
-            return empty(StatusCode::NOT_FOUND);
+            return Err(StatusCode::NOT_FOUND);
         };
         if parts.len() == 6
             && (parts[5].eq_ignore_ascii_case("enrollment")
                 || parts[5].eq_ignore_ascii_case("revoke"))
         {
-            format!("homes/{home}/{}", parts[5].to_ascii_lowercase())
-        } else if parts.len() == 8
+            return Ok((
+                format!("homes/{home}/{}", parts[5].to_ascii_lowercase()),
+                false,
+                4096,
+                false,
+            ));
+        }
+        const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+            .remove(b'-')
+            .remove(b'.')
+            .remove(b'_')
+            .remove(b'~');
+        if parts.len() == 8
             && parts[5].eq_ignore_ascii_case("devices")
-            && parts[7].eq_ignore_ascii_case("power")
+            && (parts[7].eq_ignore_ascii_case("power") || parts[7].eq_ignore_ascii_case("schedule"))
         {
             let Some(device) = bff_route_component(parts[6]) else {
-                return empty(StatusCode::BAD_REQUEST);
+                return Err(StatusCode::BAD_REQUEST);
             };
-            const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-                .remove(b'-')
-                .remove(b'.')
-                .remove(b'_')
-                .remove(b'~');
-            bind_json = true;
-            format!(
-                "homes/{home}/devices/{}/power",
-                percent_encoding::utf8_percent_encode(&device, COMPONENT)
-            )
-        } else {
-            return empty(StatusCode::NOT_FOUND);
+            let action = parts[7].to_ascii_lowercase();
+            let limit = if action == "schedule" {
+                64 * 1024
+            } else {
+                4096
+            };
+            return Ok((
+                format!(
+                    "homes/{home}/devices/{}/{action}",
+                    percent_encoding::utf8_percent_encode(&device, COMPONENT)
+                ),
+                true,
+                limit,
+                false,
+            ));
         }
-    } else {
-        return empty(StatusCode::NOT_FOUND);
-    };
+        if parts.len() == 9
+            && parts[5].eq_ignore_ascii_case("devices")
+            && parts[7].eq_ignore_ascii_case("schedule")
+            && parts[8].eq_ignore_ascii_case("resume")
+        {
+            let Some(device) = bff_route_component(parts[6]) else {
+                return Err(StatusCode::BAD_REQUEST);
+            };
+            return Ok((
+                format!(
+                    "homes/{home}/devices/{}/schedule/resume",
+                    percent_encoding::utf8_percent_encode(&device, COMPONENT)
+                ),
+                true,
+                4096,
+                false,
+            ));
+        }
+    }
+    Err(StatusCode::NOT_FOUND)
+}
+
+async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response {
+    let write = request.method() == Method::POST;
+    let (relative, bind_json, body_limit, csrf_endpoint) =
+        match smart_home_bff_route(request.method(), request.uri().path()) {
+            Ok(parsed) => parsed,
+            Err(status) => return empty(status),
+        };
     let (parts, body) = request.into_parts();
     let headers = &parts.headers;
     let context = state.context.as_ref().unwrap();
@@ -2428,7 +2474,7 @@ async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response
             Some("utf-16" | "unicode") => true,
             _ => return preview_media_problem(headers),
         };
-        let bytes = match axum::body::to_bytes(body.take().unwrap(), 4096).await {
+        let bytes = match axum::body::to_bytes(body.take().unwrap(), body_limit).await {
             Ok(bytes) => bytes,
             Err(_) => {
                 let mut response = empty(StatusCode::PAYLOAD_TOO_LARGE);
@@ -2992,5 +3038,48 @@ mod production_config_tests {
         ] {
             assert!(validate_production_base(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn smart_home_bff_routes_schedule_and_resume_with_expected_limits() {
+        use axum::http::{Method, StatusCode};
+        let home = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+        let (rel, bind, limit, csrf) = super::smart_home_bff_route(
+            &Method::POST,
+            &format!("/api/smarthome/homes/{home}/devices/Plug.Main%3A01/schedule"),
+        )
+        .unwrap();
+        assert_eq!(rel, format!("homes/{home}/devices/Plug.Main%3A01/schedule"));
+        assert!(bind);
+        assert_eq!(limit, 64 * 1024);
+        assert!(!csrf);
+
+        let (rel, bind, limit, csrf) = super::smart_home_bff_route(
+            &Method::POST,
+            &format!("/api/smarthome/homes/{home}/devices/Plug.Main%3A01/schedule/resume"),
+        )
+        .unwrap();
+        assert_eq!(
+            rel,
+            format!("homes/{home}/devices/Plug.Main%3A01/schedule/resume")
+        );
+        assert!(bind);
+        assert_eq!(limit, 4096);
+        assert!(!csrf);
+
+        assert_eq!(
+            super::smart_home_bff_route(
+                &Method::POST,
+                "/api/smarthome/homes/not-a-guid/devices/plug/schedule"
+            ),
+            Err(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(
+            super::smart_home_bff_route(
+                &Method::GET,
+                &format!("/api/smarthome/homes/{home}/devices/plug/schedule")
+            ),
+            Err(StatusCode::NOT_FOUND)
+        );
     }
 }

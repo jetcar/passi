@@ -1,0 +1,552 @@
+{
+  "schemaVersion": 1,
+  "scope": "five-auth-persistence-tables",
+  "tables": [
+    {
+      "name": "Certificates",
+      "columns": [
+        {
+          "name": "CreationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedById",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedTime",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ParentCertId",
+          "type": "character varying(256)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ParentCertSignature",
+          "type": "character varying(1024)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "PrivateCert",
+          "type": "character varying(1024)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "PublicCert",
+          "type": "character varying(2048)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "Thumbprint",
+          "type": "character varying(256)",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "UserId",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": false
+        }
+      ],
+      "primaryKey": {
+        "name": "PK_Certificates",
+        "columns": [
+          "Thumbprint"
+        ]
+      },
+      "indexes": [
+        {
+          "name": "IX_Certificates_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Certificates_ParentCertId",
+          "columns": [
+            "ParentCertId"
+          ],
+          "unique": true
+        },
+        {
+          "name": "IX_Certificates_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "unique": false
+        }
+      ],
+      "foreignKeys": [
+        {
+          "name": "FK_Certificates_Certificates_ParentCertId",
+          "columns": [
+            "ParentCertId"
+          ],
+          "principalTable": "Certificates",
+          "principalColumns": [
+            "Thumbprint"
+          ],
+          "onDelete": "Restrict"
+        },
+        {
+          "name": "FK_Certificates_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Restrict"
+        },
+        {
+          "name": "FK_Certificates_Users_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Cascade"
+        }
+      ]
+    },
+    {
+      "name": "Devices",
+      "columns": [
+        {
+          "name": "CreationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "DeviceId",
+          "type": "character varying(256)",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "Id",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": true
+        },
+        {
+          "name": "ModifiedById",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedTime",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "NotificationToken",
+          "type": "character varying(1024)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "Platform",
+          "type": "character varying(256)",
+          "nullable": true,
+          "identityByDefault": false
+        }
+      ],
+      "primaryKey": {
+        "name": "PK_Devices",
+        "columns": [
+          "Id"
+        ]
+      },
+      "indexes": [
+        {
+          "name": "IX_Devices_DeviceId_Platform",
+          "columns": [
+            "DeviceId",
+            "Platform"
+          ],
+          "unique": true
+        },
+        {
+          "name": "IX_Devices_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Devices_NotificationToken",
+          "columns": [
+            "NotificationToken"
+          ],
+          "unique": true
+        }
+      ],
+      "foreignKeys": [
+        {
+          "name": "FK_Devices_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Restrict"
+        }
+      ]
+    },
+    {
+      "name": "Sessions",
+      "columns": [
+        {
+          "name": "CreationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "ExpirationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "Guid",
+          "type": "uuid",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedById",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedTime",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "SignedHashNew",
+          "type": "character varying(1024)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "Status",
+          "type": "integer",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "UserId",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": false
+        }
+      ],
+      "primaryKey": {
+        "name": "PK_Sessions",
+        "columns": [
+          "Guid"
+        ]
+      },
+      "indexes": [
+        {
+          "name": "IX_Sessions_CreationTime",
+          "columns": [
+            "CreationTime"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Sessions_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Sessions_Status",
+          "columns": [
+            "Status"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Sessions_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "unique": false
+        }
+      ],
+      "foreignKeys": [
+        {
+          "name": "FK_Sessions_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Restrict"
+        },
+        {
+          "name": "FK_Sessions_Users_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Cascade"
+        }
+      ]
+    },
+    {
+      "name": "UserDevices",
+      "columns": [
+        {
+          "name": "CreationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "DeviceId",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "Id",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": true
+        },
+        {
+          "name": "ModifiedById",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedTime",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "UserId",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": false
+        }
+      ],
+      "primaryKey": {
+        "name": "PK_UserDevices",
+        "columns": [
+          "Id"
+        ]
+      },
+      "indexes": [
+        {
+          "name": "IX_UserDevices_DeviceId",
+          "columns": [
+            "DeviceId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_UserDevices_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_UserDevices_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_UserDevices_UserId_DeviceId",
+          "columns": [
+            "UserId",
+            "DeviceId"
+          ],
+          "unique": true
+        }
+      ],
+      "foreignKeys": [
+        {
+          "name": "FK_UserDevices_Devices_DeviceId",
+          "columns": [
+            "DeviceId"
+          ],
+          "principalTable": "Devices",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Cascade"
+        },
+        {
+          "name": "FK_UserDevices_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Restrict"
+        },
+        {
+          "name": "FK_UserDevices_Users_UserId",
+          "columns": [
+            "UserId"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Cascade"
+        }
+      ]
+    },
+    {
+      "name": "Users",
+      "columns": [
+        {
+          "name": "CreationTime",
+          "type": "timestamp with time zone",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "DeviceId",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "EmailHash",
+          "type": "character varying(256)",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "Guid",
+          "type": "uuid",
+          "nullable": false,
+          "identityByDefault": false
+        },
+        {
+          "name": "Id",
+          "type": "bigint",
+          "nullable": false,
+          "identityByDefault": true
+        },
+        {
+          "name": "ModifiedById",
+          "type": "bigint",
+          "nullable": true,
+          "identityByDefault": false
+        },
+        {
+          "name": "ModifiedTime",
+          "type": "timestamp with time zone",
+          "nullable": true,
+          "identityByDefault": false
+        }
+      ],
+      "primaryKey": {
+        "name": "PK_Users",
+        "columns": [
+          "Id"
+        ]
+      },
+      "indexes": [
+        {
+          "name": "IX_Users_DeviceId",
+          "columns": [
+            "DeviceId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "IX_Users_EmailHash",
+          "columns": [
+            "EmailHash"
+          ],
+          "unique": true
+        },
+        {
+          "name": "IX_Users_Guid",
+          "columns": [
+            "Guid"
+          ],
+          "unique": true
+        },
+        {
+          "name": "IX_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "unique": false
+        }
+      ],
+      "foreignKeys": [
+        {
+          "name": "FK_Users_Devices_DeviceId",
+          "columns": [
+            "DeviceId"
+          ],
+          "principalTable": "Devices",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Cascade"
+        },
+        {
+          "name": "FK_Users_Users_ModifiedById",
+          "columns": [
+            "ModifiedById"
+          ],
+          "principalTable": "Users",
+          "principalColumns": [
+            "Id"
+          ],
+          "onDelete": "Restrict"
+        }
+      ]
+    }
+  ]
+}

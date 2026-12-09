@@ -44,13 +44,29 @@ if [ -n "$containers_all" ]; then
 fi
 
 # Pull latest images even if tags are the same
-run_privileged docker compose -f docker-compose.yml pull --ignore-pull-failures
+compose_files=(-f docker-compose.yml)
+if [ -f ../passi_config/rust.env ]; then
+	compose_files+=(-f docker-compose.rust.yml --profile rust-passiapi)
+fi
+run_privileged docker compose "${compose_files[@]}" pull --ignore-pull-failures
 
 # Rebuild with --no-cache to force fresh build
-run_privileged docker compose -f docker-compose.yml build --no-cache --pull
+run_privileged docker compose "${compose_files[@]}" build --no-cache --pull
 
 # Force recreate all containers even if config hasn't changed
-run_privileged docker compose -f docker-compose.yml up -d --force-recreate --remove-orphans
+run_privileged docker compose "${compose_files[@]}" up -d --force-recreate --remove-orphans
+
+# Finance connects to PostgreSQL through the external finance_private network
+# alias "finance-db". Keep that alias stable even if an older compose file or a
+# targeted recreate drops/reconnects the postgres endpoint.
+db_container=$(run_privileged docker ps --filter 'name=postgres' --format '{{.Names}}' | grep -x 'postgres' | head -n 1 || true)
+if [ -n "$db_container" ]; then
+	aliases=$(run_privileged docker inspect "$db_container" --format '{{range $name,$network := .NetworkSettings.Networks}}{{if eq $name "finance_private"}}{{$network.Aliases}}{{end}}{{end}}' 2>/dev/null || true)
+	if ! printf '%s' "$aliases" | grep -q 'finance-db'; then
+		run_privileged docker network disconnect finance_private "$db_container" >/dev/null 2>&1 || true
+		run_privileged docker network connect --alias finance-db finance_private "$db_container"
+	fi
+fi
 
 #sudo docker push jetcar/passiwebapi:1.0.10
 #sudo docker push jetcar/identityserver:1.0.10

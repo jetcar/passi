@@ -1,0 +1,317 @@
+use crate::http_sessions::SessionHttpState;
+use axum::{
+    Router,
+    extract::{Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use std::{
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use unicode_general_category::{GeneralCategory, get_general_category};
+use uuid::Uuid;
+
+const CORRELATION_HEADER: &str = "x-correlation-id";
+const UNIX_EPOCH_TICKS: u128 = 621_355_968_000_000_000;
+
+pub fn app() -> Router {
+    // Explicit static-path dispatch preserves ASP.NET case/trailing-slash and HEAD
+    // behavior. Normalizing arbitrary paths would change future auth/identifier routes.
+    Router::new()
+        .fallback(public_endpoint)
+        .with_state(None::<Arc<SessionHttpState>>)
+}
+
+pub fn app_with_sessions(state: SessionHttpState) -> Router {
+    Router::new()
+        .fallback(public_endpoint)
+        .with_state(Some(Arc::new(state)))
+}
+
+async fn public_endpoint(
+    State(state): State<Option<Arc<SessionHttpState>>>,
+    request: Request,
+) -> Response {
+    let path = request.uri().path();
+    let Some(without_slash) = path.strip_prefix('/') else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let (prefix, remainder) = without_slash.split_once('/').unwrap_or((without_slash, ""));
+    let decoded_prefix = percent_encoding::percent_decode_str(prefix).decode_utf8();
+    if !decoded_prefix.is_ok_and(|prefix| prefix.eq_ignore_ascii_case("passiapi")) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+
+    let correlation_id = correlation_id(request.headers());
+    let suffix = format!("/{remainder}");
+    let suffix = suffix.as_str();
+    let decoded = percent_encoding::percent_decode_str(suffix).decode_utf8();
+    let route = decoded.as_deref().unwrap_or(suffix);
+    let route = route.strip_suffix('/').unwrap_or(route);
+    // ASP.NET leaves encoded slashes inside a segment; never turn them into routes.
+    let encoded_slash = suffix.to_ascii_lowercase().contains("%2f");
+    let is_status = !encoded_slash && route.eq_ignore_ascii_case("/api/status");
+    let is_time = !encoded_slash && route.eq_ignore_ascii_case("/api/service/time");
+    let is_check =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/check");
+    let is_cancel =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/cancel");
+    let is_session =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/session");
+    let is_sync =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/syncaccounts");
+    let is_active = state.is_some()
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/auth/getactivesession");
+    let is_authorize =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/authorize");
+    let is_start = state
+        .as_ref()
+        .is_some_and(|s| s.notification_directory.is_some() || s.firebase.is_some())
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/auth/start");
+    let is_devices =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/devices");
+    let is_delete_device =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/deletedevice");
+    let is_unlink_device =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/unlinkdevice");
+    let is_public_certificate =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/certificate/public");
+    let is_token = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some())
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/token/update");
+    let is_certificate_update = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some())
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/certificate/updatepubliccert");
+    let is_signup_check =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/signup/check");
+    let is_signup_code =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/signup/code");
+    let is_signup_confirm = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some())
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/signup/confirm");
+    let is_signup_create = state.as_ref().is_some_and(|s| {
+        s.transaction_config.is_some()
+            && (s.notification_directory.is_some()
+                || s.signup_email.is_some()
+                || s.do_not_send_mail)
+    }) && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/signup/signup");
+    let is_account_delete =
+        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/delete");
+    let is_delete_confirmation = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some())
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/signup/deleteconfirmation");
+    let is_delete_code = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some() && s.notification_directory.is_some())
+        && crate::contract_delete_email::enabled()
+        && !encoded_slash
+        && route.eq_ignore_ascii_case("/api/signup/delete");
+    let is_post = is_delete_code
+        || is_delete_confirmation
+        || is_signup_create
+        || is_signup_confirm
+        || is_signup_code
+        || is_signup_check
+        || is_sync
+        || is_active
+        || is_authorize
+        || is_start
+        || is_devices
+        || is_delete_device
+        || is_unlink_device
+        || is_token
+        || is_certificate_update;
+    let expected_method = if is_account_delete {
+        Method::DELETE
+    } else if is_post {
+        Method::POST
+    } else {
+        Method::GET
+    };
+    let mut response = if !is_status
+        && !is_time
+        && !is_check
+        && !is_cancel
+        && !is_session
+        && !is_post
+        && !is_public_certificate
+        && !is_account_delete
+    {
+        StatusCode::NOT_FOUND.into_response()
+    } else if request.method() != expected_method {
+        let mut response = StatusCode::METHOD_NOT_ALLOWED.into_response();
+        response.headers_mut().insert(
+            header::ALLOW,
+            HeaderValue::from_static(if is_account_delete {
+                "DELETE"
+            } else if is_post {
+                "POST"
+            } else {
+                "GET"
+            }),
+        );
+        response
+    } else if is_account_delete {
+        crate::http_account_delete::endpoint(
+            state.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+        )
+        .await
+    } else if is_delete_code {
+        let (parts, body) = request.into_parts();
+        crate::http_account_lifecycle::request_code(state.as_ref().unwrap(), body, &parts.headers)
+            .await
+    } else if is_delete_confirmation {
+        let (parts, body) = request.into_parts();
+        crate::http_account_lifecycle::confirm(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_signup_create {
+        let (parts, body) = request.into_parts();
+        crate::http_signup_create::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_signup_confirm {
+        let (parts, body) = request.into_parts();
+        crate::http_signup_confirm::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_signup_code {
+        let (parts, body) = request.into_parts();
+        crate::http_signup::code_endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_signup_check {
+        let (parts, body) = request.into_parts();
+        crate::http_signup::check_endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_certificate_update {
+        let (parts, body) = request.into_parts();
+        crate::http_certificate_update::endpoint(state.as_ref().unwrap(), body, &parts.headers)
+            .await
+    } else if is_token {
+        let (parts, body) = request.into_parts();
+        crate::http_token::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_public_certificate {
+        crate::http_certificates::public_endpoint(
+            state.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+        )
+        .await
+    } else if is_delete_device {
+        let (parts, body) = request.into_parts();
+        crate::http_delete_device::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_unlink_device {
+        let (parts, body) = request.into_parts();
+        crate::http_unlink_device::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_devices {
+        let (parts, body) = request.into_parts();
+        crate::http_devices::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_start {
+        let (parts, body) = request.into_parts();
+        crate::http_start::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_authorize {
+        let (parts, body) = request.into_parts();
+        crate::http_sessions::authorize_endpoint(state.as_ref().unwrap(), body, &parts.headers)
+            .await
+    } else if is_active {
+        let (parts, body) = request.into_parts();
+        crate::http_sessions::active_endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_sync {
+        let (parts, body) = request.into_parts();
+        crate::http_sessions::sync_endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_session {
+        crate::http_sessions::read_endpoint(
+            state.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+        )
+        .await
+    } else if is_check || is_cancel {
+        crate::http_sessions::endpoint(
+            state.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+            is_cancel,
+        )
+        .await
+    } else if is_status {
+        StatusCode::OK.into_response()
+    } else {
+        match dotnet_ticks(SystemTime::now()) {
+            Some(ticks) => crate::http_format::json(
+                StatusCode::OK,
+                serde_json::json!(ticks as u64),
+                request.headers(),
+            ),
+            None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+        }
+    };
+    response
+        .headers_mut()
+        .insert(CORRELATION_HEADER, correlation_id);
+    response
+}
+
+fn dotnet_ticks(time: SystemTime) -> Option<u128> {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => UNIX_EPOCH_TICKS.checked_add(duration.as_nanos() / 100),
+        Err(error) => UNIX_EPOCH_TICKS.checked_sub(error.duration().as_nanos() / 100),
+    }
+}
+
+pub(crate) fn correlation_id(headers: &HeaderMap) -> HeaderValue {
+    let mut values = headers.get_all(CORRELATION_HEADER).iter();
+    if let Some(value) = values.next()
+        && values.next().is_none()
+        && let Ok(text) = std::str::from_utf8(value.as_bytes())
+        && valid_correlation_id(text)
+    {
+        return value.clone();
+    }
+    HeaderValue::from_str(&Uuid::new_v4().to_string()).expect("UUID is a valid header")
+}
+
+fn valid_correlation_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 64
+        && value.chars().all(|c| {
+            // .NET checks individual UTF-16 chars: supplementary letters fail.
+            c <= '\u{ffff}'
+                && (c == '-'
+                    || c == '_'
+                    || matches!(
+                        get_general_category(c),
+                        GeneralCategory::UppercaseLetter
+                            | GeneralCategory::LowercaseLetter
+                            | GeneralCategory::TitlecaseLetter
+                            | GeneralCategory::ModifierLetter
+                            | GeneralCategory::OtherLetter
+                            | GeneralCategory::DecimalNumber
+                    ))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn time_uses_dotnet_epoch_and_100ns_units() {
+        assert_eq!(dotnet_ticks(UNIX_EPOCH), Some(UNIX_EPOCH_TICKS));
+        assert_eq!(
+            dotnet_ticks(UNIX_EPOCH + Duration::from_nanos(123_456_789)),
+            Some(UNIX_EPOCH_TICKS + 1_234_567)
+        );
+        assert_eq!(
+            dotnet_ticks(UNIX_EPOCH - Duration::from_secs(1)),
+            Some(UNIX_EPOCH_TICKS - 10_000_000)
+        );
+    }
+}

@@ -1,0 +1,24 @@
+{
+  "postgresUrl": "postgresql://<user>:<password>@database:5432/<database>",
+  "publicUrlBase": "https://passi.cloud",
+  "identityUrlBase": "https://passi.cloud",
+  "context": {
+    "applicationName": "WebApp",
+    "keySource": "database",
+    "scheme": "Cookies",
+    "authCookieName": ".AspNetCore.Cookies",
+    "csrfCookieName": ".AspNetCore.Antiforgery.<derived-from-WebApp-purpose>",
+    "adminEmails": "admin@example.com"
+  },
+  "webLogin": {
+    "providerUrl": "https://passi.cloud",
+    "clientId": "SampleApp",
+    "trustedForwardedProto": true
+  },
+  "oauthBff": {
+    "upstreamUrl": "https://passi.cloud/openidc"
+  },
+  "smartHomeBff": {
+    "upstreamUrl": "https://passi.cloud/passiapi"
+  }
+}

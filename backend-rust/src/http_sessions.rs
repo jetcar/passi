@@ -1,0 +1,565 @@
+use crate::http_format::text_error;
+// HTTP surface for the characterized legacy anonymous session actions.
+use crate::{
+    postgres_store::PostgresStore,
+    redis_store::RedisStore,
+    sessions::{SessionError, SessionsRepository},
+};
+use axum::{
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+};
+use chrono::Utc;
+use serde_json::json;
+use std::{sync::Arc, time::Duration};
+use uuid::Uuid;
+
+pub struct SessionHttpState {
+    pub(crate) postgres: PostgresStore,
+    pub(crate) redis: RedisStore,
+    pub(crate) timeout: Duration,
+    pub(crate) notification_directory: Option<std::path::PathBuf>,
+    pub(crate) firebase: Option<Arc<crate::firebase_push::FirebaseNotifier>>,
+    pub(crate) signup_email: Option<Arc<crate::signup_email::SendGridSender>>,
+    pub(crate) api_base_url: Option<String>,
+    pub(crate) transaction_config: Option<tokio_postgres::Config>,
+    pub(crate) do_not_send_mail: bool,
+}
+
+impl SessionHttpState {
+    pub fn new(
+        postgres: PostgresStore,
+        redis: RedisStore,
+        timeout: Duration,
+    ) -> Result<Self, SessionError> {
+        SessionsRepository::new(&postgres, &redis, timeout, None)?;
+        Ok(Self {
+            postgres,
+            redis,
+            timeout,
+            notification_directory: None,
+            firebase: None,
+            signup_email: None,
+            api_base_url: None,
+            transaction_config: None,
+            do_not_send_mail: false,
+        })
+    }
+
+    /// Preserves the legacy signup-code lookup configuration; sends no mail.
+    pub fn with_do_not_send_mail(mut self, enabled: bool) -> Self {
+        self.do_not_send_mail = enabled;
+        self
+    }
+
+    /// Dedicated request connections keep transactions isolated from shared reads.
+    pub fn with_postgres_transactions(mut self, config: tokio_postgres::Config) -> Self {
+        self.transaction_config = Some(config);
+        self
+    }
+
+    /// Enables the local contract recorder only after validating the isolated run.
+    pub fn with_contract_notifications(
+        mut self,
+        recorder: crate::contract_notifications::ContractNotificationDirectory,
+    ) -> Self {
+        self.notification_directory = Some(recorder.into_path());
+        self
+    }
+
+    /// Enables the production Firebase transport and the public API base used
+    /// in device-unlink notification payloads.
+    pub fn with_firebase(
+        mut self,
+        notifier: crate::firebase_push::FirebaseNotifier,
+        api_base_url: String,
+    ) -> Self {
+        self.firebase = Some(Arc::new(notifier));
+        self.api_base_url = Some(api_base_url);
+        self
+    }
+
+    /// Enables the production SendGrid signup delivery path.
+    pub fn with_signup_email(mut self, sender: crate::signup_email::SendGridSender) -> Self {
+        self.signup_email = Some(Arc::new(sender));
+        self
+    }
+}
+
+pub(crate) async fn endpoint(
+    state: &SessionHttpState,
+    query: Option<&str>,
+    headers: &HeaderMap,
+    cancel: bool,
+) -> Response {
+    let id = match bind_guid(query) {
+        Ok(id) => id,
+        Err((value, empty)) => return invalid_guid(&value, empty, cancel, headers),
+    };
+    let repository =
+        match SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None) {
+            Ok(repository) => repository,
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    if cancel {
+        return match repository.cancel(id).await {
+            Ok(()) => StatusCode::OK.into_response(),
+            Err(_) => crate::http_format::internal_error(),
+        };
+    }
+    let session = match repository.check(id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return text_error("Session not found", headers),
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    if session.status == Some(1) {
+        return text_error("User canceled", headers);
+    }
+    if Utc::now() > session.expiration_time {
+        return text_error("Request Expired", headers);
+    }
+    if session.status == Some(3) {
+        return match session.error_message {
+            Some(message) => text_error(&message, headers),
+            None => StatusCode::BAD_REQUEST.into_response(),
+        };
+    }
+    if session.status != Some(2) {
+        return text_error("Waiting for response", headers);
+    }
+    crate::http_format::json(
+        StatusCode::OK,
+        json!({"publicCertThumbprint": session.public_cert_thumbprint, "username":session.email}),
+        headers,
+    )
+}
+
+fn form_decode(value: &str) -> String {
+    percent_encoding::percent_decode_str(&value.replace('+', " "))
+        .decode_utf8_lossy()
+        .into_owned()
+}
+
+pub(crate) async fn sync_endpoint(
+    state: &SessionHttpState,
+    body: axum::body::Body,
+    headers: &HeaderMap,
+) -> Response {
+    let input = match crate::http_input::json_body::<crate::http_input::SyncAccounts>(body, headers)
+        .await
+    {
+        Ok(input) => input,
+        Err(response) => return response,
+    };
+    let repository =
+        match SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None) {
+            Ok(repository) => repository,
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    let guids: Vec<String> = input
+        .guids
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect();
+    match repository
+        .sync_accounts_for_query(&guids, input.device_id.as_deref())
+        .await
+    {
+        Ok(accounts) => crate::http_format::json(
+            StatusCode::OK,
+            json!(
+                accounts
+                    .into_iter()
+                    .map(|account| json!({"username":account.email_hash,"userGuid":account.guid}))
+                    .collect::<Vec<_>>()
+            ),
+            headers,
+        ),
+        Err(_) => crate::http_format::internal_error(),
+    }
+}
+
+pub(crate) async fn authorize_endpoint(
+    state: &SessionHttpState,
+    body: axum::body::Body,
+    headers: &HeaderMap,
+) -> Response {
+    let input =
+        match crate::http_input::json_body::<crate::http_input::Authorize>(body, headers).await {
+            Ok(input) => input,
+            Err(response) => return response,
+        };
+    let repository =
+        match SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None) {
+            Ok(repository) => repository,
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    let session = match repository.check(input.session_id).await {
+        Ok(Some(session)) => session,
+        Ok(None) => return text_error("Session not found", headers),
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    let Some(signature) = input.signed_hash.as_deref().filter(|v| !v.is_empty()) else {
+        return text_error("Invalid signature", headers);
+    };
+    let Some(thumbprint) = input
+        .public_cert_thumbprint
+        .as_deref()
+        .filter(|v| !v.is_empty())
+    else {
+        return text_error("Invalid signature", headers);
+    };
+    let certificate = match repository
+        .get_certificate_for_query(session.email.as_deref(), thumbprint)
+        .await
+    {
+        Ok(Some(certificate)) => certificate,
+        Ok(None) => return text_error("Invalid signature", headers),
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    match crate::signature::verify(
+        session.random_string.as_deref(),
+        signature,
+        certificate.public_certificate.as_deref(),
+    ) {
+        Some(true) => (),
+        Some(false) => return text_error("Invalid signature", headers),
+        None => return crate::http_format::internal_error(),
+    }
+    if repository
+        .verify(input.session_id, Some(signature), Some(thumbprint))
+        .await
+        .is_err()
+    {
+        return crate::http_format::internal_error();
+    }
+    crate::http_format::json(
+        StatusCode::OK,
+        json!({"sessionId": input.session_id, "registeredDevices": []}),
+        headers,
+    )
+}
+
+pub(crate) async fn active_endpoint(
+    state: &SessionHttpState,
+    body: axum::body::Body,
+    headers: &HeaderMap,
+) -> Response {
+    let input =
+        match crate::http_input::json_body::<crate::http_input::ActiveSession>(body, headers).await
+        {
+            Ok(input) => input,
+            Err(response) => return response,
+        };
+    let repository =
+        match SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None) {
+            Ok(repository) => repository,
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    let session = match repository
+        .get_active_for_query(input.device_id.as_deref(), Utc::now())
+        .await
+    {
+        Ok(Some(session)) => session,
+        Ok(None) => return StatusCode::OK.into_response(),
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    let Some(color) = parse_color(session.check_color.as_deref()) else {
+        return crate::http_format::internal_error();
+    };
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Notification {
+        sender: Option<String>,
+        confirmation_color: i32,
+        confirmation_number: Option<i32>,
+        session_id: Uuid,
+        #[serde(with = "crate::sessions::dotnet_utc")]
+        expiration_time: chrono::DateTime<Utc>,
+        random_string: Option<String>,
+        return_host: Option<String>,
+        account_guid: Uuid,
+    }
+    let value = Notification {
+        return_host: session.return_url.as_deref().map(return_host),
+        sender: session.client_id,
+        confirmation_color: color,
+        confirmation_number: session.check_number,
+        session_id: session.guid,
+        expiration_time: session.expiration_time,
+        random_string: session.random_string,
+        account_guid: session.user_guid,
+    };
+    match serde_json::to_value(value) {
+        Ok(value) => crate::http_format::json(StatusCode::OK, value, headers),
+        Err(_) => crate::http_format::internal_error(),
+    }
+}
+
+fn parse_color(value: Option<&str>) -> Option<i32> {
+    let value = value?.trim();
+    if let Ok(number) = value.parse::<i32>() {
+        return Some(number);
+    }
+    // Enum.Parse accepts comma-separated names without a Flags attribute.
+    value.split(',').try_fold(0, |result, name| {
+        Some(
+            result
+                | match name.trim() {
+                    "blue" => 1,
+                    "red" => 2,
+                    "green" => 3,
+                    "yellow" => 4,
+                    _ => return None,
+                },
+        )
+    })
+}
+
+// System.Uri.Host differs from WHATWG for Unicode, mailto and file paths.
+// Preserve the original value when construction fails, as the legacy action does.
+pub(crate) fn return_host(original: &str) -> String {
+    let value = original.trim();
+    if value.len() >= 3
+        && value.as_bytes()[0].is_ascii_alphabetic()
+        && value.as_bytes()[1] == b':'
+        && matches!(value.as_bytes()[2], b'/' | b'\\')
+    {
+        return String::new();
+    }
+    let normalized;
+    let value = if value.starts_with("//") || value.starts_with("\\\\") {
+        normalized = format!("file:{}", value.replace('\\', "/"));
+        normalized.as_str()
+    } else {
+        value
+    };
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return original.to_owned();
+    };
+    let mailto = scheme.eq_ignore_ascii_case("mailto");
+    let authority = if mailto {
+        Some(rest)
+    } else {
+        rest.strip_prefix("//")
+    };
+    if matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ftp"
+    ) && authority.is_none()
+    {
+        return original.to_owned();
+    }
+    let Some(authority) = authority else {
+        return match url::Url::parse(value) {
+            Ok(_) => String::new(),
+            Err(_) => original.to_owned(),
+        };
+    };
+    let authority = authority.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.chars().any(|c| c == '\\' || c.is_control()) {
+        return original.to_owned();
+    }
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    let raw_host = if host_port.starts_with('[') {
+        let Some(end) = host_port.find(']') else {
+            return original.to_owned();
+        };
+        &host_port[..=end]
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    if raw_host.starts_with('[') && raw_host.contains('%') {
+        let address = raw_host[1..raw_host.len() - 1]
+            .split('%')
+            .next()
+            .unwrap_or("");
+        let Ok(address) = address.parse::<std::net::Ipv6Addr>() else {
+            return original.to_owned();
+        };
+        let host = format!("[{address}]");
+        // Validate the entire URI after removing only the IPv6 zone. An otherwise
+        // invalid scheme or port must still return the original legacy value.
+        let candidate = value.replacen(raw_host, &host, 1);
+        return if url::Url::parse(&candidate).is_ok() {
+            host
+        } else {
+            original.to_owned()
+        };
+    }
+    if raw_host.contains('%') {
+        return original.to_owned();
+    }
+    let candidate = if mailto {
+        format!("http://{authority}")
+    } else {
+        value.to_owned()
+    };
+    let Ok(parsed) = url::Url::parse(&candidate) else {
+        return original.to_owned();
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(_)) => raw_host.to_lowercase(),
+        Some(_) => parsed.host_str().unwrap_or("").to_owned(),
+        None => String::new(),
+    }
+}
+
+pub(crate) async fn read_endpoint(
+    state: &SessionHttpState,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    let id = match bind_guid(query) {
+        Ok(id) => id,
+        Err((value, empty)) => return invalid_guid(&value, empty, false, headers),
+    };
+    let Some(thumbprint) = bind_string(query, "thumbprint") else {
+        return text_error("Session not found", headers);
+    };
+    let username = bind_string(query, "username");
+    let repository =
+        match SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None) {
+            Ok(repository) => repository,
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    let (session, public_cert) = match repository
+        .get_authorized_for_query(id, &thumbprint, username.as_deref())
+        .await
+    {
+        Ok(Some(value)) => value,
+        Ok(None) => return text_error("Session not found", headers),
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    // Preserve SQL ownership lookup before touching the cache, even if it is corrupt.
+    let cached = match repository.check(id).await {
+        Ok(value) => value,
+        Err(_) => return crate::http_format::internal_error(),
+    };
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SessionResponse {
+        signed_hash: Option<String>,
+        public_cert: Option<String>,
+        #[serde(with = "crate::sessions::dotnet_utc")]
+        expiration_time: chrono::DateTime<Utc>,
+        random_string: Option<String>,
+    }
+    let value = SessionResponse {
+        signed_hash: session.signature,
+        public_cert,
+        expiration_time: session.expires_at,
+        random_string: cached.and_then(|record| record.random_string),
+    };
+    match serde_json::to_value(value) {
+        Ok(value) => crate::http_format::json(StatusCode::OK, value, headers),
+        Err(_) => crate::http_format::internal_error(),
+    }
+}
+
+pub(crate) fn bind_string(query: Option<&str>, name: &str) -> Option<String> {
+    for pair in query.unwrap_or("").split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if form_decode(key).eq_ignore_ascii_case(name) {
+            let value = form_decode(value);
+            return (!value.trim().is_empty()).then_some(value);
+        }
+    }
+    None
+}
+
+fn bind_guid(query: Option<&str>) -> Result<Uuid, (String, bool)> {
+    let mut values = Vec::new();
+    for pair in query.unwrap_or("").split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if form_decode(key).eq_ignore_ascii_case("sessionId") {
+            values.push(form_decode(value));
+        }
+    }
+    match values.first() {
+        None => Ok(Uuid::nil()),
+        Some(first) => parse_guid(first).ok_or_else(|| {
+            (
+                values
+                    .iter()
+                    .filter(|v| !v.is_empty())
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(","),
+                first.trim().is_empty(),
+            )
+        }),
+    }
+}
+
+pub(crate) fn parse_guid(value: &str) -> Option<Uuid> {
+    let value = value.trim();
+    if value.starts_with('{') && value.contains(',') {
+        // Guid's X form is a tuple of hexadecimal integers, not UUID URN syntax.
+        let compact: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+        let inner = compact.strip_prefix('{')?.strip_suffix('}')?;
+        let (prefix, bytes) = inner.split_once(",{")?;
+        let bytes = bytes.strip_suffix('}')?;
+        let fields: Vec<_> = prefix.split(',').chain(bytes.split(',')).collect();
+        if fields.len() != 11 {
+            return None;
+        }
+        let mut hex = String::new();
+        for (index, field) in fields.iter().enumerate() {
+            let digits = field
+                .strip_prefix("0x")
+                .or_else(|| field.strip_prefix("0X"))?;
+            let width = match index {
+                0 => 8,
+                1 | 2 => 4,
+                _ => 2,
+            };
+            if digits.is_empty()
+                || digits.len() > width
+                || !digits.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            hex.push_str(&format!("{:0>width$}", digits));
+        }
+        return Uuid::parse_str(&hex).ok();
+    }
+    let inner = if value.starts_with('(') {
+        value.strip_prefix('(')?.strip_suffix(')')?
+    } else if value.starts_with('{') {
+        value.strip_prefix('{')?.strip_suffix('}')?
+    } else {
+        value
+    };
+    if (inner.len() == 32 && inner.len() == value.len()) || inner.len() == 36 {
+        Uuid::parse_str(inner).ok()
+    } else {
+        None
+    }
+}
+
+fn invalid_guid(value: &str, empty: bool, cancel: bool, headers: &HeaderMap) -> Response {
+    let key = if cancel { "SessionId" } else { "sessionId" };
+    let message = if empty {
+        format!("The value '{value}' is invalid.")
+    } else {
+        format!("The value '{value}' is not valid.")
+    };
+    let trace_id = format!(
+        "00-{}-{}-00",
+        Uuid::new_v4().simple(),
+        &Uuid::new_v4().simple().to_string()[..16]
+    );
+    crate::http_format::encoded(
+        StatusCode::BAD_REQUEST,
+        json!({
+            "type":"https://tools.ietf.org/html/rfc9110#section-15.5.1",
+            "title":"One or more validation errors occurred.", "status":400,
+            "errors": {key:[message]}, "traceId":trace_id
+        })
+        .to_string(),
+        "application/problem+json",
+        headers,
+    )
+}

@@ -1,0 +1,24 @@
+{
+  "applicationName": "Mailler.Api",
+  "basePath": "",
+  "cookieName": ".AspNetCore.Cookies",
+  "smtp": {
+    "host": "smtp.example.com",
+    "port": 587,
+    "security": "starttls",
+    "username": "smtp-user",
+    "password": "CHANGE_ME",
+    "helo": "passi.cloud",
+    "tlsCaDerPath": "/run/passi/smtp-ca.der"
+  },
+  "smtpReceive": {
+    "ports": [25, 587, 465],
+    "authPorts": [587, 465],
+    "username": "smtp-user",
+    "password": "CHANGE_ME",
+    "requireStartTls": true,
+    "hostname": "mailler",
+    "certDerPath": "/run/passi/smtp-receive-cert.der",
+    "keyDerPath": "/run/passi/smtp-receive-key.der"
+  }
+}

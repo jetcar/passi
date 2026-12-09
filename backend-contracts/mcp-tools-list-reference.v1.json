@@ -1,0 +1,182 @@
+{
+  "tools": [
+    {
+      "name": "create_post",
+      "title": "Create news post",
+      "description": "Creates a news post. It stays a draft unless publish is true. The slug is generated from the title when omitted.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "description": "Post title (max 200 characters)",
+            "type": "string"
+          },
+          "body_markdown": {
+            "description": "Post body in Markdown. Raw HTML is not rendered.",
+            "type": "string"
+          },
+          "summary": {
+            "description": "One or two sentences shown on the home page and in the news list (max 500 characters)",
+            "type": "string",
+            "default": null
+          },
+          "slug": {
+            "description": "Optional URL slug: lowercase letters, digits and dashes",
+            "type": "string",
+            "default": null
+          },
+          "publish": {
+            "description": "Publish immediately instead of saving a draft",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "title",
+          "body_markdown"
+        ]
+      },
+      "annotations": {
+        "title": "Create news post"
+      }
+    },
+    {
+      "name": "delete_post",
+      "title": "Delete news post",
+      "description": "Permanently deletes a news post and its reactions.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "description": "The post slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      },
+      "annotations": {
+        "title": "Delete news post",
+        "destructiveHint": true
+      }
+    },
+    {
+      "name": "get_post",
+      "title": "Get news post",
+      "description": "Gets one news post by slug, including its Markdown body.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "description": "The post slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      },
+      "annotations": {
+        "title": "Get news post",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_posts",
+      "title": "List news posts",
+      "description": "Lists all news posts, drafts first, then published newest first. Returns slug, title, summary and publish state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "title": "List news posts",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "publish_post",
+      "title": "Publish news post",
+      "description": "Publishes a draft so it appears on the home page and /news. Keeps the original publish date if already published.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "description": "The post slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      },
+      "annotations": {
+        "title": "Publish news post",
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "unpublish_post",
+      "title": "Unpublish news post",
+      "description": "Turns a published post back into a draft, hiding it from the public.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "description": "The post slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      },
+      "annotations": {
+        "title": "Unpublish news post",
+        "idempotentHint": true
+      }
+    },
+    {
+      "name": "update_post",
+      "title": "Update news post",
+      "description": "Updates a news post. Only the fields you pass are changed. Does not change publish state.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "description": "Slug of the post to update",
+            "type": "string"
+          },
+          "title": {
+            "description": "New title",
+            "type": "string",
+            "default": null
+          },
+          "summary": {
+            "description": "New summary",
+            "type": "string",
+            "default": null
+          },
+          "body_markdown": {
+            "description": "New Markdown body",
+            "type": "string",
+            "default": null
+          },
+          "new_slug": {
+            "description": "New slug; changes the post URL",
+            "type": "string",
+            "default": null
+          }
+        },
+        "required": [
+          "slug"
+        ]
+      },
+      "annotations": {
+        "title": "Update news post",
+        "idempotentHint": true
+      }
+    }
+  ]
+}

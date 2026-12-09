@@ -1,0 +1,88 @@
+services:
+  passi-rust:
+    image: jetcar/passi-rust@sha256:9a994077689046dee3efc29b2554e7d76aad7c158cf806bbeda0c51671129334
+    profiles: ["rust-passiapi"]
+    networks:
+      haproxy_net: {}
+      database_net: {}
+      redis_net: {}
+    env_file:
+      - ../passi_config/rust.env
+    volumes:
+      - ../creds:/home/creds:ro
+      - ../passi_config/smarthome-config.json:/run/secrets/smarthome-config.json:ro
+    ports:
+      - "127.0.0.1:15088:5088"
+    environment:
+      PASSI_RUST_LISTEN: 0.0.0.0:5088
+      PASSI_SESSION_TIMEOUT_SECONDS: 120
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        test -n "$$PASSI_POSTGRES_URL" || { echo "PASSI_POSTGRES_URL is required" >&2; exit 1; }
+        test -n "$$PASSI_REDIS_URL" || { echo "PASSI_REDIS_URL is required" >&2; exit 1; }
+        exec /usr/local/bin/passi-backend
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    restart: always
+
+  openidc-rust:
+    image: jetcar/passi-rust@sha256:7fc6ee16bfc4964402d90752a27b4d638ff65489b11ccfd5955a4e04b2dc7b25
+    profiles: ["rust-passiapi"]
+    networks:
+      haproxy_net: {}
+      database_net: {}
+      redis_net: {}
+    env_file:
+      - ../passi_config/oidc-rust.env
+    volumes:
+      - ../passi_config/oidc:/run/secrets/oidc:ro
+    ports:
+      - "127.0.0.1:15089:5089"
+    environment:
+      PASSI_RUST_LISTEN: 0.0.0.0:5089
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5089/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      database:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      passi-rust:
+        condition: service_healthy
+    restart: always
+
+  webapp-rust:
+    image: jetcar/passi-rust@sha256:bf29d4c0c2b6dd4de4d9c71a1d5a7aaf5c8a1b15721e641c75a9d795d0b4448c
+    profiles: ["rust-passiapi"]
+    networks:
+      haproxy_net: {}
+      database_net: {}
+      redis_net: {}
+    env_file:
+      - ../passi_config/webapp-rust.env
+    volumes:
+      - ../passi_config/webapp-rust:/run/passi:ro
+    ports:
+      - "127.0.0.1:15090:5090"
+    environment:
+      PASSI_RUST_LISTEN: 0.0.0.0:5090
+      PASSI_MCP_CONFIG: /run/passi/mcp-config.json
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5090/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: always

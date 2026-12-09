@@ -79,3 +79,8 @@ Debug
 /android-native/.gradle/*
 /android-native/e2e/build/*
 /android-native/build/*
+
+# Local backend parity runs (database snapshots, generated credentials and reports)
+/BackendContractTests/TestResults/
+/MaillerContractTests/TestResults/
+/.codex-remote-attachments/

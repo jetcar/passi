@@ -1,0 +1,7 @@
+{
+  "postgresUrl": "postgresql://passi:CHANGE_ME@database:5432/passi",
+  "keySource": "database",
+  "applicationName": "PassiApp",
+  "scheme": "Cookies",
+  "cookieName": ".AspNetCore.Cookies"
+}

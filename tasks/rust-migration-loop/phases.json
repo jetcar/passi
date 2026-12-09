@@ -1,0 +1,127 @@
+[
+  {
+    "id": "oidc-logout-production",
+    "title": "OIDC logout production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "Added explicit production config (PASSI_OIDC_LOGOUT_SECRET_PATH + PASSI_OIDC_LOGOUT_REDIS_URL, optional PASSI_OIDC_POSTGRES_URL). Rejects contract mixing, partial config, non-HTTPS/non-loopback issuer, synthetic databases. Real PostgreSQL/Redis smoke passed: GET logout 200, anon POST 400, userinfo 401, local/registered/unregistered redirects, startup guards. Gates: fmt/lib/bins/clippy pass.",
+    "updatedAt": "2026-12-07T18:05:00Z"
+  },
+  {
+    "id": "oidc-check-production",
+    "title": "OIDC check/session production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "Production dispatch when PASSI_CONTRACT_CHECK_RUN_ID is absent: PASSI_OIDC_CHECK_REDIS_URL + PASSI_OIDC_CHECK_BACKEND_URL, optional request path and PostgreSQL. No-proxy/no-redirect client, base path preserved, 30s/1MiB limits. Real PostgreSQL/Redis smoke passed: cached client 200 continue, unknown client/invalid redirect 400, userinfo 401, base path observed, startup guards. Gates: fmt/lib/bins/clippy pass.",
+    "updatedAt": "2026-12-07T18:20:00Z"
+  },
+  {
+    "id": "oidc-login-production",
+    "title": "OIDC login production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "PASSI_PRODUCTION selects reqwest production transport; loopback contract transport preserved. PASSI_OIDC_LOGIN_BACKEND_URL + optional request path, base path preserved, no proxy/redirect, 30s/1MiB. Controlled-backend smoke: start POST path/body exact, success payload, generated nonce, error relay, userinfo 401, startup guards. Gates: fmt/lib/bins/clippy pass.",
+    "updatedAt": "2026-12-07T18:35:00Z"
+  },
+  {
+    "id": "news-production-config",
+    "title": "News production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "PASSI_NEWS_CONFIG production path with real PostgreSQL/public URL, rejects synthetic DB/host; optional context loads real WebApp Data Protection keys. Production now also accepts webLogin, oauthBff and smartHomeBff blocks with explicit HTTPS validation. Real PG smoke: public list/detail/RSS/status 200, draft 404, admin read 401, anonymous write denied with no row; startup guards pass. Gates: fmt/82 lib/clippy pass.",
+    "updatedAt": "2026-12-07T18:50:00Z"
+  },
+  {
+    "id": "smarthome-production-config",
+    "title": "SmartHome production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "PASSI_SMARTHOME_CONFIG supports either a DER cert/PKCS8 key with explicit TLS listen or, in production behind HAProxy, trustForwardedProto with no TLS listener. bind_public added; contract bind remains loopback. Production now uses forwarded HTTPS; OIDC JWKS accepts the real .well-known/jwks path. Real PG/TLS smoke and a production read-only authenticated canary passed: dashboard 200 with 2 homes, access 200, anon 401. Gates: fmt/83 lib/clippy pass. Remaining: writes/power/enrollment and agent hub.",
+    "updatedAt": "2026-12-07T19:05:00Z"
+  },
+  {
+    "id": "mcp-production-config",
+    "title": "MCP production configuration",
+    "kind": "code",
+    "status": "done",
+    "notes": "PASSI_MCP_CONFIG shared by discovery/read/write: real PG, origin, issuer=origin/openidc, comma/semicolon clientIds audience list (clientId alias), adminEmails. Synthetic DB/insecure origin/.example.test/mismatch rejected; JWKS accepts /openidc/jwks and /openidc/.well-known/jwks. Seven tools incl. create/update/publish/unpublish/delete with author persistence; protected-resource metadata + WWW-Authenticate challenge match .NET. Contract parity read 27/27, write 5/5, discovery 22/22; public HTTPS admin canary round trip with cleanup, 401/403 denials. Gates: fmt/87 lib/clippy pass. Production route applied 2026-12-09 on image 1d91f686..., .NET rollback rehearsed.",
+    "updatedAt": "2026-12-07T19:20:00Z"
+  },
+  {
+    "id": "mail-send-production",
+    "title": "Mail send production transport",
+    "kind": "code",
+    "status": "done",
+    "notes": "Production smtp block in PASSI_MAILLER_CONFIG: host/port, starttls/tls, optional AUTH PLAIN/LOGIN, HELO, private CA DER; plaintext loopback-only; paired credentials. External recipients allowed in production; Message-Id uses sender domain. STARTTLS smoke with private CA passed: auth, envelope, DATA, wrong-password rejection. Gates: fmt/lib/bins/clippy/build pass. Remaining: HTTP send with real cookie/DB, implicit TLS, OAuth2 auth.",
+    "updatedAt": "2026-12-07T19:35:00Z"
+  },
+  {
+    "id": "mail-inbound-smtp",
+    "title": "Mail inbound SMTP listener",
+    "kind": "code",
+    "status": "done",
+    "notes": "smtpReceive block: ports (default 25/587/465), hostname, DER cert/PKCS8 key; 465 implicit TLS required, 25/587 STARTTLS. MIME parse + per-local-recipient INBOX rows, unknown skipped, 25MiB cap. Real PG/TLS smoke: plain/STARTTLS/TLS delivery, exact rows, unknown no row, 465-without-TLS rejection. Gates: fmt/lib/bins/clippy/build pass. Remaining: AUTH policy, Mail UI/auth, non-local relay.",
+    "updatedAt": "2026-12-07T19:55:00Z"
+  },
+  {
+    "id": "cookie-dataprotection-runtime",
+    "title": "Cookie and Data Protection runtime refresh/rotation",
+    "kind": "code",
+    "status": "done",
+    "notes": "KeyRing + background refresh for Mail/News (PASSI_DATAPROTECTION_REFRESH_SECONDS, default 60), chunked cookie reassembly, revoked-key rejection, decrypt-only ring for revoked/expired default. Real PG smoke: new key before/after refresh, chunked cookie, revocation 401. Gates: fmt/lib/bins/clippy/build pass. Remaining: real cross-issued cookies and sliding renewal.",
+    "updatedAt": "2026-12-07T20:15:00Z"
+  },
+  {
+    "id": "database-concurrency",
+    "title": "Database concurrency and pooling",
+    "kind": "code",
+    "status": "done",
+    "notes": "Bounded DbPool (PASSI_DB_POOL_SIZE default 10, 1-64) with exclusive guards and mutable deref; Mail/SmartHome migrated, Admin/News direct clients. Real PG smoke: 4 concurrent guards -> 4 distinct backend PIDs; Mail inbound/SmartHome smokes still pass. Gates: fmt/lib/bins/clippy/build pass. Remaining: load/tail-latency tuning.",
+    "updatedAt": "2026-12-07T20:35:00Z"
+  },
+  {
+    "id": "structured-observability",
+    "title": "Structured logging, metrics, and health checks",
+    "kind": "code",
+    "status": "done",
+    "notes": "JSON request/startup logs with correlation, /health, Prometheus /metrics (requests/errors/in-flight/latency). Real smoke: health 200, metrics text/counts, parseable logs. Gates: fmt/lib/bins/clippy/build pass. Remaining deployment wiring: log shipping, alerts, HAProxy checks, dashboards.",
+    "updatedAt": "2026-12-07T20:55:00Z"
+  },
+  {
+    "id": "passiapi-auth-start-signup-production",
+    "title": "PassiAPI Auth/Start push and signup production transports",
+    "kind": "code",
+    "status": "done",
+    "notes": "Rust now has production Firebase Cloud Messaging for Auth/Start (service-account OAuth JWT, cached token, data-only Android high-priority message, 3s fire-and-forget, session error on failure) and SendGrid signup invitation delivery, plus a DoNotSendMail path that enables signup and returns the code through SignUp/Code. Config is explicit: PASSI_FIREBASE_CREDENTIALS_PATH + PASSI_API_BASE_URL (paired; HTTPS in production), PASSI_SENDGRID_API_KEY/TEMPLATE_ID/EMAIL_FROM for real mail. Contract recorder remains precedence in contract mode. Unit tests use local fake FCM/SendGrid servers. Gates: fmt, 72 lib + 1 bin tests, strict clippy, build; full contract regression and -SessionInterop pass (109/109 and 844/844 shared API cases). Real Firebase/SendGrid smoke and physical-device login remain manual; no deployment.",
+    "updatedAt": "2026-12-07T21:05:00Z"
+  },
+  {
+    "id": "oidc-login-static-ui",
+    "title": "Rust-served OpenIDC Vue login page and assets",
+    "kind": "code",
+    "status": "done",
+    "notes": "PASSI_OIDC_WWWROOT serves /openidc/login and /openidc/assets/* from the image's /app/openidc copy. Path traversal, canonical-root containment, content types and GET-only handling are covered by unit and middleware tests. The .NET OpenIDC container remains for client seeding/schema and rollback UI. 75 lib + 1 bin tests, strict Clippy/fmt/build and full contract regression pass; no deployment.",
+    "updatedAt": "2026-12-08T00:00:00Z"
+  },
+  {
+    "id": "staging-canary-real-login",
+    "title": "Staging canary with real login/session traffic",
+    "kind": "manual",
+    "status": "manual",
+    "notes": "Staging redeployed 2026-12-08 in passi-165ca (e2-standard-2, https://35.239.234.169.sslip.io) following deploy/staging/README.md. Caddy routes /passiapi/* and /openidc/* to Rust; synthetic full E2E passed with Rust SignUp/Code/Confirm, Rust Auth/Start (FCM configured), Rust Auth/Authorize/check, Rust OIDC static login/assets, /api/check code, token/userinfo and refresh rotation. SMTP 25/465/587 and all Rust healthchecks are up. The Android emulator (Codex_Phone_Test, API 37) also passed the full visible app flow against staging on 2026-12-08; the emulator registered its FCM token with staging and a real push re-delivered MainActivity with open_pending_session. Still manual: physical-device Firebase push/lock-screen UX, real app redirect URI/certificate storage, and real SendGrid delivery (DoNotSendMail=true). The 2026-12-07 VM and the 2026-12-08 temporary VM were both deleted; the physical-device canary remains unrun."
+  },
+  {
+    "id": "production-route-switch",
+    "title": "Production HAProxy route switch with rollback",
+    "kind": "manual",
+    "status": "manual",
+    "notes": "PassiAPI, OIDC (including dynamic registration), WebApp News/status, login, BFF, SmartHome API and MCP production cutovers applied 2026-12-08/09 on passi.cloud from branch codex/rust-passiapi-cutover (a4051a41). PassiAPI auth/session runs digest 56849c77..., OIDC 7fc6ee16..., WebApp+MCP 1d91f686..., SmartHome-capable passi-rust 9a994077...; /passiapi/api/SignUp/* stays on .NET because production EmailProvider=Smtp. HAProxy routes /passiapi (except SignUp), /openidc including /connect/register, /api/news, /api/status, /login, /logout, /callback/login/*, /api/userinfo, /api/userloggedin, /api/oauthclients, /api/smarthome, /passiapi/api/smarthome, /mcp and the protected-resource/discovery prefixes to Rust. Static UI and Mail remain .NET/Node; Mail is explicitly out of scope and untouched. Canaries passed PassiAPI auth/session, dynamic OIDC, dynamic registration, public News, login redirect, no-cookie BFF behavior, read-only authenticated SmartHome dashboard/access, MCP read/write tools including a full mutation round trip with cleanup, and .NET rollbacks. Physical FCM, live WebApp-cookie round trip, SmartHome writes/agent hub and browser OIDC callback remain unverified."
+  },
+  {
+    "id": "retire-dotnet-fallbacks",
+    "title": "Retire .NET backend fallbacks",
+    "kind": "manual",
+    "status": "manual",
+    "notes": "PassiAPI /passiapi (except SignUp), all OIDC /openidc endpoints including dynamic registration, WebApp /api/news, /api/status, login/logout/callback, /api/userinfo, /api/userloggedin, /api/oauthclients, /api/smarthome BFF, /passiapi/api/smarthome API and /mcp with its protected-resource/discovery prefixes are served by Rust in production. Keep .NET passiwebapi/openidc/webapp containers/backends for rollback. Static UI and Mail still use .NET/Node; Mail is explicitly out of scope and must not be modified. Do not retire .NET until physical-device/FCM + real signup-email + browser login/callback + SmartHome writes/agent hub gates pass."
+  }
+]

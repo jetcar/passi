@@ -1,0 +1,7 @@
+{
+  "postgresUrl": "postgresql://<user>:<password>@database:5432/<database>",
+  "origin": "https://passi.cloud",
+  "issuer": "https://passi.cloud/openidc",
+  "clientIds": "mcp-read,claude-code",
+  "adminEmails": "admin@example.com"
+}

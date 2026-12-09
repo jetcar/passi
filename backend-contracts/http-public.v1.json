@@ -1,0 +1,331 @@
+{
+  "cases": [
+    {
+      "path": "/passiapi/api/Status",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "empty",
+      "id": "Status-canonical",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "path": "/PASSIAPI/API/STATUS",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "empty",
+      "id": "Status-case",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Status/",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "empty",
+      "id": "Status-trailing",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Status?ignored=1",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "empty",
+      "id": "Status-query",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Status",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Status-POST",
+      "method": "POST",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/passiapi/api/Status",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Status-HEAD",
+      "method": "HEAD",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/passiapi/api/Status",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Status-OPTIONS",
+      "method": "OPTIONS",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/passiapi/api/Service/Time",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "utc-dotnet-ticks",
+      "id": "Service/Time-canonical",
+      "method": "GET",
+      "contentType": "application/json; charset=utf-8",
+      "allow": []
+    },
+    {
+      "path": "/PASSIAPI/API/SERVICE/TIME",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "utc-dotnet-ticks",
+      "id": "Service/Time-case",
+      "method": "GET",
+      "contentType": "application/json; charset=utf-8",
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Service/Time/",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "utc-dotnet-ticks",
+      "id": "Service/Time-trailing",
+      "method": "GET",
+      "contentType": "application/json; charset=utf-8",
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Service/Time?ignored=1",
+      "correlation": "generated",
+      "status": 200,
+      "bodyKind": "utc-dotnet-ticks",
+      "id": "Service/Time-query",
+      "method": "GET",
+      "contentType": "application/json; charset=utf-8",
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/Service/Time",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Service/Time-POST",
+      "method": "POST",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/passiapi/api/Service/Time",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Service/Time-HEAD",
+      "method": "HEAD",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/passiapi/api/Service/Time",
+      "correlation": "generated",
+      "status": 405,
+      "bodyKind": "empty",
+      "id": "Service/Time-OPTIONS",
+      "method": "OPTIONS",
+      "contentType": null,
+      "allow": [
+        "GET"
+      ]
+    },
+    {
+      "path": "/api/Status",
+      "correlation": "absent",
+      "status": 404,
+      "bodyKind": "empty",
+      "id": "outside-prefix",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "path": "/passiapi/api/missing",
+      "correlation": "generated",
+      "status": 404,
+      "bodyKind": "empty",
+      "id": "unknown-route",
+      "method": "GET",
+      "contentType": null,
+      "allow": []
+    },
+    {
+      "status": 404,
+      "correlation": "absent",
+      "bodyKind": "empty",
+      "id": "prefix-boundary",
+      "path": "/passiapiX/api/Status",
+      "allow": [],
+      "contentType": null,
+      "method": "GET"
+    },
+    {
+      "status": 404,
+      "correlation": "generated",
+      "bodyKind": "empty",
+      "id": "prefix-root",
+      "path": "/passiapi",
+      "allow": [],
+      "contentType": null,
+      "method": "GET"
+    },
+    {
+      "status": 404,
+      "correlation": "generated",
+      "bodyKind": "empty",
+      "id": "Status-double-trailing",
+      "path": "/passiapi/api/Status//",
+      "allow": [],
+      "contentType": null,
+      "method": "GET"
+    },
+    {
+      "status": 200,
+      "correlation": "generated",
+      "bodyKind": "empty",
+      "id": "Status-encoded-case",
+      "path": "/passiapi/api/%73tatus",
+      "allow": [],
+      "contentType": null,
+      "method": "GET"
+    },
+    {
+      "status": 404,
+      "correlation": "generated",
+      "bodyKind": "empty",
+      "id": "Time-encoded-separator",
+      "path": "/passiapi/api/Service%2FTime",
+      "allow": [],
+      "contentType": null,
+      "method": "GET"
+    },
+    {
+      "status": 200,
+      "contentType": "application/json; charset=utf-8",
+      "path": "/passiapi/api/Service/Time",
+      "id": "Time-text-accept",
+      "bodyKind": "utc-dotnet-ticks",
+      "correlation": "echo",
+      "method": "GET",
+      "allow": [],
+      "requestCorrelationId": "request-123",
+      "accept": "text/plain"
+    },
+    {
+      "allow": [],
+      "path": "/%70assiapi/api/Status",
+      "status": 200,
+      "correlation": "generated",
+      "contentType": null,
+      "method": "GET",
+      "id": "Status-encoded-prefix",
+      "bodyKind": "empty"
+    },
+    {
+      "allow": [],
+      "path": "/passiapi%2Fapi/Status",
+      "status": 404,
+      "correlation": "absent",
+      "contentType": null,
+      "method": "GET",
+      "id": "prefix-encoded-separator",
+      "bodyKind": "empty"
+    }
+  ],
+  "scope": "isolated-public-controllers",
+  "correlationCases": [
+    {
+      "inputValues": null,
+      "id": "missing-id",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        ""
+      ],
+      "id": "empty-id",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        "client-123_ABC"
+      ],
+      "id": "ascii-id",
+      "expected": "echo"
+    },
+    {
+      "inputValues": [
+        "éЖ中١"
+      ],
+      "id": "unicode-id",
+      "expected": "echo"
+    },
+    {
+      "inputValues": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "id": "max-id",
+      "expected": "echo"
+    },
+    {
+      "inputValues": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "id": "overlong-id",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        "a b"
+      ],
+      "id": "space-id",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        "a.b"
+      ],
+      "id": "punctuation-id",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        "one",
+        "two"
+      ],
+      "id": "multiple-ids",
+      "expected": "generated"
+    },
+    {
+      "inputValues": [
+        "𝒜"
+      ],
+      "id": "supplementary-letter-id",
+      "expected": "generated"
+    }
+  ],
+  "version": 1
+}

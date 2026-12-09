@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RunSettings><DataCollectionRunSettings><DataCollectors><DataCollector friendlyName="XPlat Code Coverage"><Configuration>
+<Format>cobertura</Format><Include>[Mailler.Api]*</Include><IncludeTestAssembly>false</IncludeTestAssembly>
+<ExcludeByAttribute>GeneratedCodeAttribute</ExcludeByAttribute>
+<ExcludeByFile>**/DatabaseInitializationService.cs,**/Migrations/**</ExcludeByFile>
+<SingleHit>false</SingleHit><UseSourceLink>false</UseSourceLink>
+</Configuration></DataCollector></DataCollectors></DataCollectionRunSettings></RunSettings>

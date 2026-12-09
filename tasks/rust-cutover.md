@@ -882,6 +882,13 @@ the .NET rollback containers remain on the old stack. The Rust image digest is
 Mail remains explicitly out of scope for this migration: no Mail HTTP, SMTP,
 UI, auth, or configuration changes are part of the remaining work.
 
+## SmartHome schedules parity & plain HTTP agent transport (2026-12-09)
+
+- Added `backend-rust/src/smarthome_schedules.rs` (plus `chrono-tz` IANA TZDB validation) implementing `POST /passiapi/api/smarthome/homes/{homeId}/devices/{deviceId}/schedule` and `.../schedule/resume`, `agent_exchange_schedule` (64 KiB body limit), `dashboard` schedule projections, `InvalidateAbsentSchedules` tombstones on `Exchange`, and cross-operation isolation with `power.set`.
+- Added WebApp BFF forwarding in `backend-rust/src/http_news.rs` for `/api/smarthome/homes/{homeId}/devices/{deviceId}/schedule` (64 KiB body limit) and `.../schedule/resume` (4096 body limit).
+- Removed SignalR and WebSocket from `backend-rust/src/http_smarthome.rs` (`/passiapi/api/smarthome/agent/hub`, `/negotiate`, `axum/ws`) and replaced with plain HTTP POST endpoints (`/passiapi/api/smarthome/agent/connect`, `/exchange`, `/exchange-schedule`, `/disconnect` with `X-Agent-Connection-Id`), updating both the C# and Rust agents in `e:\repo\xiaomi-local-home` (`HttpAgentConnection`). Legacy `.NET` SignalR `SmartHomeAgent*` contract tests no longer apply; `SmartHomeHttp` (30/30), `SmartHomeBffHttp` (52/52), `end_to_end_schedules_against_real_postgres`, and `xiaomi-local-home` C# & Rust suites all pass.
+- Schema detection (`detect_schedules_schema`) preserves compatibility with both legacy contract DBs and migrated production DBs (`20261124100820_smart_home_schedules`). Live SmartHome end-to-end verification in production remains open until image rebuild and deploy.
+
 ## Explicit non-goals
 
 - No Android or iOS changes.

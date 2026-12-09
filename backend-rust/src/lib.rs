@@ -50,5 +50,6 @@ pub mod sessions;
 mod signature;
 pub mod signup_email;
 mod smart_home_bff;
+mod smarthome_schedules;
 pub mod transport_tls;
 mod web_login;

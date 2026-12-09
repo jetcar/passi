@@ -2,17 +2,13 @@
 use axum::{
     Router,
     body::{Body, to_bytes},
-    extract::{
-        ConnectInfo, FromRequestParts, Request, State,
-        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
-    },
+    extract::{ConnectInfo, Request, State},
     http::{Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Timelike, Utc};
-use futures_util::SinkExt;
 use rsa::{
     BigUint, Pkcs1v15Sign, RsaPublicKey,
     rand_core::{OsRng, RngCore},
@@ -45,27 +41,13 @@ pub struct SmartHomeState {
     tls_address: Option<SocketAddr>,
     trust_forwarded_proto: bool,
     enrollment_limits: Mutex<HashMap<Option<IpAddr>, (Instant, u32)>>,
-    pending_agents: Mutex<HashMap<String, PendingAgent>>,
+    has_schedules_schema: bool,
 }
-struct PendingAgent {
-    connection_id: String,
-    created: Instant,
-    expires: Instant,
-    active: bool,
-}
-
-fn pending_agent_is_live(entry: &PendingAgent, now: Instant) -> bool {
-    entry.active || (entry.created <= now && entry.expires > now)
-}
-
-fn prune_pending_agents(registry: &mut HashMap<String, PendingAgent>, now: Instant) {
-    registry.retain(|_, entry| pending_agent_is_live(entry, now));
-}
-struct AgentIdentity {
-    home: Uuid,
-    owner: Uuid,
-    token_hash: String,
-    generation: i64,
+pub(crate) struct AgentIdentity {
+    pub(crate) home: Uuid,
+    pub(crate) owner: Uuid,
+    pub(crate) token_hash: String,
+    pub(crate) generation: i64,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -301,6 +283,7 @@ impl SmartHomeState {
             crate::pg_pool::DbPool::connect(&cfg.postgres_url, crate::pg_pool::pool_size())
                 .await
                 .map_err(|_| "Cannot connect SmartHome database")?;
+        let has_schedules_schema = detect_schedules_schema(&database).await;
         Ok(Some(Self {
             database,
             issuer: format!("{}/openidc", cfg.issuer_base_url.trim_end_matches('/')),
@@ -308,11 +291,11 @@ impl SmartHomeState {
             client,
             keys: Mutex::new(None),
             enrollment_limits: Mutex::new(HashMap::new()),
-            pending_agents: Mutex::new(HashMap::new()),
             certificate: Some(certificate),
             private_key: Some(private_key),
             tls_address: None,
             trust_forwarded_proto: false,
+            has_schedules_schema,
         }))
     }
 
@@ -367,6 +350,7 @@ impl SmartHomeState {
             crate::pg_pool::DbPool::connect(&cfg.postgres_url, crate::pg_pool::pool_size())
                 .await
                 .map_err(|_| "Cannot connect SmartHome database")?;
+        let has_schedules_schema = detect_schedules_schema(&database).await;
         Ok(Some(Self {
             database,
             issuer: format!("{}/openidc", authority.as_str().trim_end_matches('/')),
@@ -378,8 +362,43 @@ impl SmartHomeState {
             tls_address,
             trust_forwarded_proto: cfg.trust_forwarded_proto,
             enrollment_limits: Mutex::new(HashMap::new()),
-            pending_agents: Mutex::new(HashMap::new()),
+            has_schedules_schema,
         }))
+    }
+
+    pub(crate) fn has_schedules_schema(&self) -> bool {
+        self.has_schedules_schema
+    }
+
+    pub(crate) async fn database_lock(&self) -> crate::pg_pool::DbGuard {
+        self.database.lock().await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_state(postgres_url: &str, issuer: &str, audience: &str) -> Arc<Self> {
+        let database = crate::pg_pool::DbPool::connect(postgres_url, 4)
+            .await
+            .expect("connect test SmartHome database");
+        let has_schedules_schema = detect_schedules_schema(&database).await;
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("build test client");
+        Arc::new(Self {
+            database,
+            issuer: issuer.to_owned(),
+            audience: audience.to_owned(),
+            client,
+            keys: Mutex::new(None),
+            certificate: None,
+            private_key: None,
+            tls_address: None,
+            trust_forwarded_proto: true,
+            enrollment_limits: Mutex::new(HashMap::new()),
+            has_schedules_schema,
+        })
     }
 
     pub fn tls_material(&self) -> Option<(&Path, &Path)> {
@@ -592,7 +611,10 @@ fn claim(claims: &Value, name: &str) -> Option<String> {
     }
 }
 pub fn with_smarthome(router: Router, state: SmartHomeState) -> Router {
-    router.layer(middleware::from_fn_with_state(Arc::new(state), dispatch))
+    with_smarthome_arc(router, Arc::new(state))
+}
+pub(crate) fn with_smarthome_arc(router: Router, state: Arc<SmartHomeState>) -> Router {
+    router.layer(middleware::from_fn_with_state(state, dispatch))
 }
 async fn dispatch(
     State(state): State<Arc<SmartHomeState>>,
@@ -620,14 +642,11 @@ async fn dispatch(
             .insert("X-Correlation-Id", correlation);
         return response;
     }
-    let hub = path == "/passiapi/api/smarthome/agent/hub"
-        || path == "/passiapi/api/smarthome/agent/hub/negotiate";
     let mut response = handle(&state, request, &path).await;
-    if !hub
-        && response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .is_some_and(|v| v == "application/json")
+    if response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|v| v == "application/json")
     {
         response.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -644,7 +663,7 @@ async fn dispatch(
         .insert("X-Correlation-Id", correlation);
     response
 }
-fn empty(status: StatusCode) -> Response {
+pub(crate) fn empty(status: StatusCode) -> Response {
     Response::builder()
         .status(status)
         .body(Body::empty())
@@ -721,10 +740,14 @@ async fn handle(state: &Arc<SmartHomeState>, request: Request, path: &str) -> Re
     {
         return empty(StatusCode::BAD_REQUEST);
     }
-    if path == "/passiapi/api/smarthome/agent/hub"
-        || path == "/passiapi/api/smarthome/agent/hub/negotiate"
-    {
-        return match agent_http(state, request, path.ends_with("/negotiate")).await {
+    if matches!(
+        path,
+        "/passiapi/api/smarthome/agent/connect"
+            | "/passiapi/api/smarthome/agent/exchange"
+            | "/passiapi/api/smarthome/agent/exchange-schedule"
+            | "/passiapi/api/smarthome/agent/disconnect"
+    ) {
+        return match agent_http_post(state, request, path).await {
             Ok(response) => response,
             Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
         };
@@ -780,25 +803,49 @@ async fn handle(state: &Arc<SmartHomeState>, request: Request, path: &str) -> Re
         Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
     };
     if request.method() == Method::POST
-        && let Some((home, device)) = power_route(request.uri().path())
+        && let Some((home, device, action)) = device_action_route(request.uri().path())
     {
-        let bytes = match to_bytes(request.into_body(), 65536).await {
-            Ok(bytes) => bytes,
-            Err(_) => return empty(StatusCode::PAYLOAD_TOO_LARGE),
-        };
-        let body: PowerRequest = match serde_json::from_slice(&bytes) {
-            Ok(body) => body,
-            Err(_) => return empty(StatusCode::BAD_REQUEST),
-        };
-        let Some(on) = body.on else {
-            return field_validation(
-                "$",
-                "JSON deserialization for type 'WebApiDto.SmartHome.PowerCommandRequest' was missing required properties including: 'on'.",
-            );
-        };
-        return match queue_power(state, owner, home, &device, body.command_id, on).await {
-            Ok(response) => response,
-            Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+        return match action {
+            DeviceAction::Power => {
+                let bytes = match to_bytes(request.into_body(), 65536).await {
+                    Ok(bytes) => bytes,
+                    Err(_) => return empty(StatusCode::PAYLOAD_TOO_LARGE),
+                };
+                let body: PowerRequest = match serde_json::from_slice(&bytes) {
+                    Ok(body) => body,
+                    Err(_) => return empty(StatusCode::BAD_REQUEST),
+                };
+                let Some(on) = body.on else {
+                    return field_validation(
+                        "$",
+                        "JSON deserialization for type 'WebApiDto.SmartHome.PowerCommandRequest' was missing required properties including: 'on'.",
+                    );
+                };
+                match queue_power(state, owner, home, &device, body.command_id, on).await {
+                    Ok(response) => response,
+                    Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            }
+            DeviceAction::ScheduleReplace => {
+                crate::smarthome_schedules::handle_schedule_replace(
+                    state,
+                    owner,
+                    home,
+                    &device,
+                    request.into_body(),
+                )
+                .await
+            }
+            DeviceAction::ScheduleResume => {
+                crate::smarthome_schedules::handle_schedule_resume(
+                    state,
+                    owner,
+                    home,
+                    &device,
+                    request.into_body(),
+                )
+                .await
+            }
         };
     }
     if request.method() == Method::POST
@@ -933,13 +980,6 @@ async fn enroll_home(
     tx.commit().await?;
     Ok(axum::Json(json!({"homeId":home,"token":token,"expiresAt":date(expires)})).into_response())
 }
-fn query_value(query: Option<&str>, name: &str) -> Option<String> {
-    let values = url::form_urlencoded::parse(query?.as_bytes())
-        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
-        .map(|(_, value)| value.into_owned())
-        .collect::<Vec<_>>();
-    (!values.is_empty()).then(|| values.join(","))
-}
 async fn agent_authenticated(
     state: &SmartHomeState,
     authorization: &str,
@@ -990,10 +1030,52 @@ async fn agent_authenticated(
         generation: row.get(3),
     }))
 }
-async fn agent_http(
+fn agent_connection_header(headers: &axum::http::HeaderMap) -> Option<&str> {
+    let mut values = headers.get_all("x-agent-connection-id").iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some()
+        || value.is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii() && !byte.is_ascii_control())
+    {
+        return None;
+    }
+    Some(value)
+}
+
+fn agent_error_status(code: &str) -> StatusCode {
+    match code {
+        "invalid_agent" => StatusCode::UNAUTHORIZED,
+        "forbidden" => StatusCode::FORBIDDEN,
+        "unknown_command" => StatusCode::NOT_FOUND,
+        "connection_replaced"
+        | "command_operation_mismatch"
+        | "command_connection_mismatch"
+        | "home_offline_or_stale"
+        | "invalid_or_stale_snapshot"
+        | "stale_schedule_version"
+        | "schedule_version_content_conflict"
+        | "runtime_revision_conflict"
+        | "schedule_cache_limit"
+        | "schedule_not_supported" => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    }
+}
+
+fn agent_error_json(code: &str) -> Response {
+    (
+        agent_error_status(code),
+        axum::Json(json!({ "error": code })),
+    )
+        .into_response()
+}
+
+async fn agent_http_post(
     state: &Arc<SmartHomeState>,
     request: Request,
-    negotiate: bool,
+    path: &str,
 ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
     let authorization = request
         .headers()
@@ -1003,138 +1085,60 @@ async fn agent_http(
         .collect::<Vec<_>>()
         .join(",");
     let Some(identity) = agent_authenticated(state, &authorization).await? else {
-        return Ok(empty(StatusCode::UNAUTHORIZED));
+        return Ok(agent_error_json("invalid_agent"));
     };
-    if negotiate {
-        if request.method() != Method::POST {
-            let mut response = empty(StatusCode::METHOD_NOT_ALLOWED);
-            response
-                .headers_mut()
-                .insert(header::CONTENT_TYPE, "text/plain".parse()?);
-            return Ok(response);
-        }
-        let version=match query_value(request.uri().query(),"negotiateVersion") {
-            None=>0,
-            Some(value)=>match value.trim().parse::<i32>() {
-                Ok(version) if version<0=>return Ok(axum::Json(json!({"error":format!("The client requested version '{version}', but the server does not support this version.")})).into_response()),
-                Ok(version)=>version.min(1),
-                Err(_)=>return Ok(axum::Json(json!({"error":"The client requested a non-integer protocol version."})).into_response()),
-            }
-        };
-        let identifier = || -> Result<String, rsa::rand_core::Error> {
-            let mut bytes = [0u8; 16];
-            OsRng.try_fill_bytes(&mut bytes)?;
-            Ok(URL_SAFE_NO_PAD.encode(bytes))
-        };
-        let mut registry = state.pending_agents.lock().await;
-        let now = Instant::now();
-        // Framework default inactivity is 15s, scanned every second. Cleanup is lazy;
-        // pending_agent_is_live defines and tests the exact live/expired boundary.
-        prune_pending_agents(&mut registry, now);
-        if registry.len() >= 4096 {
-            return Ok(empty(StatusCode::SERVICE_UNAVAILABLE));
-        }
-        let mut id = identifier()?;
-        while registry.values().any(|entry| entry.connection_id == id) || registry.contains_key(&id)
-        {
-            id = identifier()?;
-        }
-        let token = if version == 0 {
-            id.clone()
-        } else {
-            let mut token = identifier()?;
-            while token == id
-                || registry.contains_key(&token)
-                || registry.values().any(|entry| entry.connection_id == token)
-            {
-                token = identifier()?;
-            }
-            token
-        };
-        registry.insert(
-            token.clone(),
-            PendingAgent {
-                connection_id: id.clone(),
-                created: now,
-                expires: now + Duration::from_secs(15),
-                active: false,
-            },
-        );
-        let mut response = json!({"negotiateVersion":version,"connectionId":id,"availableTransports":[{"transport":"WebSockets","transferFormats":["Text","Binary"]}]});
-        if version > 0 {
-            response["connectionToken"] = json!(token);
-        }
-        return Ok(axum::Json(response).into_response());
+    if request.method() != Method::POST {
+        return Ok(empty(StatusCode::METHOD_NOT_ALLOWED));
     }
-    if request.method() != Method::GET {
-        return Ok(empty(StatusCode::NOT_IMPLEMENTED));
-    }
-    if request
-        .headers()
-        .get(header::UPGRADE)
-        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"websocket"))
-    {
-        let token = query_value(request.uri().query(), "id").unwrap_or_default();
-        let (mut parts, _) = request.into_parts();
-        let upgrade = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
-            Ok(upgrade) => upgrade,
-            Err(error) => return Ok(error.into_response()),
-        };
-        let mut registry = state.pending_agents.lock().await;
-        let now = Instant::now();
-        prune_pending_agents(&mut registry, now);
-        let Some(entry) = registry.get_mut(&token) else {
-            return Ok((StatusCode::NOT_FOUND, "No Connection with that ID").into_response());
-        };
-        if entry.active {
-            return Ok((StatusCode::CONFLICT, "Connection is already active").into_response());
+    if path == "/passiapi/api/smarthome/agent/connect" {
+        if to_bytes(request.into_body(), 4096).await.is_err() {
+            return Ok(empty(StatusCode::PAYLOAD_TOO_LARGE));
         }
-        entry.active = true;
-        let connection = entry.connection_id.clone();
-        drop(registry);
-        let state = Arc::clone(state);
-        let failed_state = Arc::clone(&state);
-        let failed_token = token.clone();
-        return Ok(upgrade
-            .max_message_size(64 * 1024)
-            .max_frame_size(64 * 1024)
-            .on_failed_upgrade(move |_| {
-                tokio::spawn(async move {
-                    failed_state
-                        .pending_agents
-                        .lock()
-                        .await
-                        .remove(&failed_token);
-                });
-            })
-            .on_upgrade(move |socket| agent_socket(state, socket, token, connection, identity)));
+        let mut bytes = [0u8; 16];
+        OsRng.try_fill_bytes(&mut bytes)?;
+        let connection_id = URL_SAFE_NO_PAD.encode(bytes);
+        return match agent_connection_change(state, &identity, &connection_id, true).await? {
+            true => Ok(axum::Json(json!({
+                "connectionId": connection_id,
+                "serverTime": date(Utc::now()),
+            }))
+            .into_response()),
+            false => Ok(agent_error_json("invalid_agent")),
+        };
     }
-    let id = query_value(request.uri().query(), "id");
-    let (status, body) = if id.as_deref().is_none_or(str::is_empty) {
-        (StatusCode::BAD_REQUEST, "Connection ID required")
+    let Some(connection_id) = agent_connection_header(request.headers()).map(str::to_owned) else {
+        return Ok(agent_error_json("invalid_connection"));
+    };
+    if path == "/passiapi/api/smarthome/agent/disconnect" {
+        if to_bytes(request.into_body(), 4096).await.is_err() {
+            return Ok(empty(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        let _ = agent_connection_change(state, &identity, &connection_id, false).await?;
+        return Ok(empty(StatusCode::NO_CONTENT));
+    }
+    let Ok(bytes) = to_bytes(request.into_body(), 64 * 1024).await else {
+        return Ok(empty(StatusCode::PAYLOAD_TOO_LARGE));
+    };
+    let Ok(payload) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(agent_error_json("invalid_request"));
+    };
+    let outcome = if path == "/passiapi/api/smarthome/agent/exchange" {
+        agent_exchange(state, &identity, &connection_id, &payload).await?
     } else {
-        let mut registry = state.pending_agents.lock().await;
-        let now = Instant::now();
-        prune_pending_agents(&mut registry, now);
-        if registry.contains_key(id.as_deref().unwrap()) {
-            (
-                StatusCode::NOT_FOUND,
-                "LongPolling transport not supported by this end point type",
-            )
-        } else {
-            (StatusCode::NOT_FOUND, "No Connection with that ID")
-        }
+        crate::smarthome_schedules::agent_exchange_schedule(
+            state,
+            &identity,
+            &connection_id,
+            &payload,
+        )
+        .await?
     };
-    let response = Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .header(header::CACHE_CONTROL, "no-store, no-cache")
-        .header(header::PRAGMA, "no-cache")
-        .header(header::EXPIRES, "Thu, 01 Jan 1970 00:00:00 GMT")
-        .body(Body::from(body))?;
-    Ok(response)
+    Ok(match outcome {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(code) => agent_error_json(code),
+    })
 }
-async fn agent_connection_change(
+pub(crate) async fn agent_connection_change(
     state: &SmartHomeState,
     identity: &AgentIdentity,
     connection: &str,
@@ -1197,142 +1201,6 @@ async fn agent_connection_change(
     tx.commit().await?;
     Ok(true)
 }
-async fn socket_close(socket: &mut WebSocket) {
-    let _ = tokio::time::timeout(Duration::from_secs(5), async {
-        socket
-            .send(Message::Close(Some(CloseFrame {
-                code: 1000,
-                reason: "".into(),
-            })))
-            .await?;
-        while let Some(message) = socket.recv().await {
-            if matches!(message?, Message::Close(_)) {
-                break;
-            }
-        }
-        Ok::<(), axum::Error>(())
-    })
-    .await;
-}
-async fn agent_handshake(socket: &mut WebSocket) -> Option<Vec<u8>> {
-    let handshake = tokio::time::timeout(Duration::from_secs(15), async {
-        let mut bytes = Vec::new();
-        loop {
-            match socket.recv().await? {
-                Ok(Message::Text(text)) => bytes.extend_from_slice(text.as_bytes()),
-                Ok(Message::Binary(data)) => bytes.extend_from_slice(&data),
-                Ok(Message::Ping(_)) | Ok(Message::Pong(_)) => continue,
-                _ => return None,
-            }
-            if bytes.len() > 32 * 1024 {
-                return None;
-            }
-            if let Some(end) = bytes.iter().position(|byte| *byte == 0x1e) {
-                return serde_json::from_slice::<Value>(&bytes[..end])
-                    .ok()
-                    .map(|message| (message, bytes[end + 1..].to_vec()));
-            }
-        }
-    })
-    .await;
-    let Ok(Some((message, remaining))) = handshake else {
-        return None;
-    };
-    let protocol = message.get("protocol").and_then(Value::as_str)?;
-    let error = if protocol != "json" {
-        Some(format!("The protocol '{protocol}' is not supported."))
-    } else if message.get("version").and_then(Value::as_i64) != Some(1) {
-        Some(format!(
-            "The server does not support version {} of the '{protocol}' protocol.",
-            message.get("version").unwrap_or(&Value::Null)
-        ))
-    } else {
-        None
-    };
-    let payload = match &error {
-        Some(error) => json!({"error":error}).to_string(),
-        None => "{}".to_owned(),
-    } + "\u{1e}";
-    (matches!(
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            socket.send(Message::Text(payload.into()))
-        )
-        .await,
-        Ok(Ok(()))
-    ) && error.is_none())
-    .then_some(remaining)
-}
-async fn agent_socket(
-    state: Arc<SmartHomeState>,
-    mut socket: WebSocket,
-    token: String,
-    connection: String,
-    identity: AgentIdentity,
-) {
-    if let Some(mut buffered) = agent_handshake(&mut socket).await {
-        let mut ping = tokio::time::interval(Duration::from_secs(15));
-        ping.tick().await;
-        let mut received_at = tokio::time::Instant::now();
-        // The successful handshake precedes OnConnected, which revalidates the immutable
-        // upgrade identity under the database lock rather than trusting negotiation state.
-        match agent_connection_change(&state, &identity, &connection, true).await {
-            Ok(true) => loop {
-                if let Some(end) = buffered.iter().position(|byte| *byte == 0x1e) {
-                    let frame = serde_json::from_slice::<Value>(&buffered[..end]);
-                    buffered.drain(..=end);
-                    let Ok(frame) = frame else {
-                        socket_close(&mut socket).await;
-                        break;
-                    };
-                    if !agent_frame(&state, &mut socket, &identity, &connection, frame).await {
-                        break;
-                    }
-                    continue;
-                }
-                let message = tokio::select! {
-                    message = tokio::time::timeout_at(received_at + Duration::from_secs(30), socket.recv()) => message,
-                    _ = ping.tick() => {
-                        if !matches!(tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text("{\"type\":6}\u{1e}".into()))).await, Ok(Ok(()))) { break; }
-                        continue;
-                    }
-                };
-                received_at = tokio::time::Instant::now();
-                match message {
-                    Ok(Some(Ok(Message::Text(text)))) => {
-                        buffered.extend_from_slice(text.as_bytes())
-                    }
-                    Ok(Some(Ok(Message::Binary(data)))) => buffered.extend_from_slice(&data),
-                    Ok(Some(Ok(Message::Ping(_)))) | Ok(Some(Ok(Message::Pong(_)))) => continue,
-                    Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break,
-                    _ => {
-                        socket_close(&mut socket).await;
-                        break;
-                    }
-                }
-                if buffered.len() > 32 * 1024 {
-                    socket_close(&mut socket).await;
-                    break;
-                }
-            },
-            _ => socket_close(&mut socket).await,
-        }
-        // Flush the transport's close reply before awaiting the database callback, as
-        // the reference transport may acknowledge close before OnDisconnected completes.
-        // Tungstenite queues the peer's close-frame reply during recv; flush it
-        // rather than trying to enqueue another frame after entering closing state.
-        let _ = tokio::time::timeout(Duration::from_secs(5), socket.flush()).await;
-        if agent_connection_change(&state, &identity, &connection, false)
-            .await
-            .is_err()
-        {
-            eprintln!("SmartHome agent disconnect transaction failed");
-        }
-    } else {
-        socket_close(&mut socket).await;
-    }
-    state.pending_agents.lock().await.remove(&token);
-}
 fn dto_field<'a>(value: &'a Value, name: &str) -> Option<&'a Value> {
     value
         .as_object()?
@@ -1346,7 +1214,7 @@ fn dto_date(value: Option<&Value>) -> Option<DateTime<Utc>> {
         .ok()
         .map(|value| value.with_timezone(&Utc))
 }
-fn agent_identifier(value: Option<&str>) -> bool {
+pub(crate) fn agent_identifier(value: Option<&str>) -> bool {
     value.is_some_and(|value| {
         !value.is_empty()
             && value.len() <= 80
@@ -1390,7 +1258,7 @@ fn snapshot_device(value: &Value) -> Value {
     }
     Value::Object(output)
 }
-fn dotnet_offset_date(value: DateTime<chrono::FixedOffset>) -> String {
+pub(crate) fn dotnet_offset_date(value: DateTime<chrono::FixedOffset>) -> String {
     let mut text = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     let fraction = value.nanosecond() / 100;
     if fraction != 0 {
@@ -1400,59 +1268,7 @@ fn dotnet_offset_date(value: DateTime<chrono::FixedOffset>) -> String {
     text.push_str(&value.format("%:z").to_string());
     text
 }
-async fn agent_frame(
-    state: &SmartHomeState,
-    socket: &mut WebSocket,
-    identity: &AgentIdentity,
-    connection: &str,
-    frame: Value,
-) -> bool {
-    if frame.get("type").and_then(Value::as_i64) == Some(6) {
-        return true;
-    }
-    if frame.get("type").and_then(Value::as_i64) != Some(1) {
-        socket_close(socket).await;
-        return false;
-    }
-    let id = frame.get("invocationId").and_then(Value::as_str);
-    let target = frame.get("target").and_then(Value::as_str).unwrap_or("");
-    let arguments = frame.get("arguments").and_then(Value::as_array);
-    let result = if !target.eq_ignore_ascii_case("Exchange") {
-        Err(format!("Unknown hub method '{target}'"))
-    } else if arguments.is_none_or(|arguments| arguments.len() != 1) {
-        Err("Failed to invoke 'Exchange' due to an error on the server.".to_owned())
-    } else {
-        match agent_exchange(state, identity, connection, &arguments.unwrap()[0]).await {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err("invalid_agent" | "forbidden")) => {
-                socket_close(socket).await;
-                return false;
-            }
-            Ok(Err(code)) => Err(format!(
-                "An unexpected error occurred invoking 'Exchange' on the server. HubException: {code}"
-            )),
-            Err(_) => {
-                Err("An unexpected error occurred invoking 'Exchange' on the server.".to_owned())
-            }
-        }
-    };
-    let Some(id) = id else {
-        return true;
-    };
-    let response = match result {
-        Ok(value) => json!({"type":3,"invocationId":id,"result":value}),
-        Err(error) => json!({"type":3,"invocationId":id,"error":error}),
-    };
-    matches!(
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            socket.send(Message::Text((response.to_string() + "\u{1e}").into()))
-        )
-        .await,
-        Ok(Ok(()))
-    )
-}
-async fn agent_exchange(
+pub(crate) async fn agent_exchange(
     state: &SmartHomeState,
     identity: &AgentIdentity,
     connection: &str,
@@ -1462,7 +1278,12 @@ async fn agent_exchange(
     let tx = db.transaction().await?;
     tx.batch_execute("SELECT pg_advisory_xact_lock(72417022153401)")
         .await?;
-    let row = tx.query_opt("SELECT \"OwnerId\",\"Generation\",\"TokenHash\",\"TokenExpiresAt\",\"ConnectionId\",\"ConnectedAt\",\"LastSeenAt\",\"SnapshotAt\",\"DevicesJson\"::text FROM \"SmartHomes\" WHERE \"Id\"=$1", &[&identity.home]).await?;
+    let home_query = if state.has_schedules_schema {
+        "SELECT \"OwnerId\",\"Generation\",\"TokenHash\",\"TokenExpiresAt\",\"ConnectionId\",\"ConnectedAt\",\"LastSeenAt\",\"SnapshotAt\",\"DevicesJson\"::text,\"SchedulesJson\"::text FROM \"SmartHomes\" WHERE \"Id\"=$1"
+    } else {
+        "SELECT \"OwnerId\",\"Generation\",\"TokenHash\",\"TokenExpiresAt\",\"ConnectionId\",\"ConnectedAt\",\"LastSeenAt\",\"SnapshotAt\",\"DevicesJson\"::text FROM \"SmartHomes\" WHERE \"Id\"=$1"
+    };
+    let row = tx.query_opt(home_query, &[&identity.home]).await?;
     let Some(row) = row else {
         return Ok(Err("invalid_agent"));
     };
@@ -1602,17 +1423,34 @@ async fn agent_exchange(
     };
     tx.execute("UPDATE \"SmartHomeCommands\" SET \"Status\"=CASE WHEN \"Status\"='queued' THEN 'expired' ELSE 'unknown' END,\"CompletedAt\"=$2,\"ErrorCode\"=$3 WHERE \"HomeId\"=$1 AND \"Status\" IN ('queued','sent') AND (NOT $4 OR \"ExpiresAt\"<=$2)", &[&identity.home,&now,&reason,&online]).await?;
     let stored = serde_json::to_string(&devices)?;
-    tx.execute("UPDATE \"SmartHomes\" SET \"LastSeenAt\"=$2,\"SnapshotAt\"=$3,\"AwaitingSnapshot\"=FALSE,\"DevicesJson\"=$4::text::jsonb WHERE \"Id\"=$1", &[&identity.home,&now,&snapshot,&stored]).await?;
+    if state.has_schedules_schema {
+        let schedules_json = crate::smarthome_schedules::invalidate_absent_schedules(
+            &devices,
+            &row.get::<_, String>(9),
+        )
+        .to_string();
+        tx.execute("UPDATE \"SmartHomes\" SET \"LastSeenAt\"=$2,\"SnapshotAt\"=$3,\"AwaitingSnapshot\"=FALSE,\"DevicesJson\"=$4::text::jsonb,\"SchedulesJson\"=$5::text::jsonb WHERE \"Id\"=$1", &[&identity.home,&now,&snapshot,&stored,&schedules_json]).await?;
+    } else {
+        tx.execute("UPDATE \"SmartHomes\" SET \"LastSeenAt\"=$2,\"SnapshotAt\"=$3,\"AwaitingSnapshot\"=FALSE,\"DevicesJson\"=$4::text::jsonb WHERE \"Id\"=$1", &[&identity.home,&now,&snapshot,&stored]).await?;
+    }
     for result in results {
         let id = Uuid::parse_str(
             dto_field(result, "CommandId")
                 .and_then(Value::as_str)
                 .unwrap(),
         )?;
-        let command = tx.query_opt("SELECT \"ConnectionId\",\"Status\",\"DeviceId\",\"SentAt\",\"On\" FROM \"SmartHomeCommands\" WHERE \"Id\"=$1 AND \"HomeId\"=$2", &[&id,&identity.home]).await?;
+        let result_query = if state.has_schedules_schema {
+            "SELECT \"ConnectionId\",\"Status\",\"DeviceId\",\"SentAt\",\"On\",\"Operation\" FROM \"SmartHomeCommands\" WHERE \"Id\"=$1 AND \"HomeId\"=$2"
+        } else {
+            "SELECT \"ConnectionId\",\"Status\",\"DeviceId\",\"SentAt\",\"On\" FROM \"SmartHomeCommands\" WHERE \"Id\"=$1 AND \"HomeId\"=$2"
+        };
+        let command = tx.query_opt(result_query, &[&id, &identity.home]).await?;
         let Some(command) = command else {
             return Ok(Err("unknown_command"));
         };
+        if state.has_schedules_schema && command.get::<_, String>(5) != "power.set" {
+            return Ok(Err("command_operation_mismatch"));
+        }
         if command.get::<_, Option<String>>(0).as_deref() != Some(connection) {
             return Ok(Err("command_connection_mismatch"));
         }
@@ -1665,31 +1503,93 @@ async fn agent_exchange(
         tx.execute("UPDATE \"SmartHomeCommands\" SET \"Status\"=$2,\"CompletedAt\"=$3,\"ErrorCode\"=$4 WHERE \"Id\"=$1", &[&id,&status,&now,&error]).await?;
     }
     let mut outgoing = Vec::new();
-    for command in tx.query("SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\",\"ConnectionId\" FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 AND \"Status\"='queued' ORDER BY \"CreatedAt\"", &[&identity.home]).await? {
-        let id:Uuid=command.get(0); let device_id:String=command.get(2); let device=devices.iter().find(|device|device["Id"].as_str()==Some(&device_id));
-        let available=device.is_some_and(|device| device["Online"].as_bool()==Some(true) && !device["Power"].is_null()
-            && dto_date(device.get("UpdatedAt")).is_some_and(|updated|updated>=now-chrono::Duration::seconds(30))
-            && device["Capabilities"].as_array().is_some_and(|caps|caps.contains(&json!("power.read")) && caps.contains(&json!("power.set"))));
-        if command.get::<_,DateTime<Utc>>(5)<=now || command.get::<_,Option<String>>(10).as_deref()!=Some(connection) || !available {
+    let pending_query = if state.has_schedules_schema {
+        "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\",\"ConnectionId\" FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 AND \"Status\"='queued' AND \"Operation\"='power.set' ORDER BY \"CreatedAt\""
+    } else {
+        "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\",\"ConnectionId\" FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 AND \"Status\"='queued' ORDER BY \"CreatedAt\""
+    };
+    for command in tx.query(pending_query, &[&identity.home]).await? {
+        let id: Uuid = command.get(0);
+        let device_id: String = command.get(2);
+        let device = devices
+            .iter()
+            .find(|device| device["Id"].as_str() == Some(&device_id));
+        let available = device.is_some_and(|device| {
+            device["Online"].as_bool() == Some(true)
+                && !device["Power"].is_null()
+                && dto_date(device.get("UpdatedAt"))
+                    .is_some_and(|updated| updated >= now - chrono::Duration::seconds(30))
+                && device["Capabilities"].as_array().is_some_and(|caps| {
+                    caps.contains(&json!("power.read")) && caps.contains(&json!("power.set"))
+                })
+        });
+        if command.get::<_, DateTime<Utc>>(5) <= now
+            || command.get::<_, Option<String>>(10).as_deref() != Some(connection)
+            || !available
+        {
             tx.execute("UPDATE \"SmartHomeCommands\" SET \"Status\"='expired',\"CompletedAt\"=$2,\"ErrorCode\"='device_unavailable' WHERE \"Id\"=$1", &[&id,&now]).await?;
         } else {
-            tx.execute("UPDATE \"SmartHomeCommands\" SET \"Status\"='sent',\"SentAt\"=$2 WHERE \"Id\"=$1", &[&id,&now]).await?;
-            let mut dto=command_projection(&command,None); dto["status"]=json!("sent"); dto["sentAt"]=json!(date(now)); outgoing.push(dto);
+            tx.execute(
+                "UPDATE \"SmartHomeCommands\" SET \"Status\"='sent',\"SentAt\"=$2 WHERE \"Id\"=$1",
+                &[&id, &now],
+            )
+            .await?;
+            let mut dto = if state.has_schedules_schema {
+                crate::smarthome_schedules::command_projection_with_schedule(
+                    &command,
+                    None,
+                    "power.set",
+                    None,
+                )
+            } else {
+                command_projection(&command, None)
+            };
+            dto["status"] = json!("sent");
+            dto["sentAt"] = json!(date(now));
+            outgoing.push(dto);
         }
     }
     tx.commit().await?;
     Ok(Ok(json!({"serverTime":date(now),"commands":outgoing})))
 }
+pub(crate) enum DeviceAction {
+    Power,
+    ScheduleReplace,
+    ScheduleResume,
+}
+
+async fn detect_schedules_schema(database: &crate::pg_pool::DbPool) -> bool {
+    let db = database.lock().await;
+    db.query_one(
+        "SELECT COUNT(DISTINCT column_name) FROM information_schema.columns WHERE table_schema='public' AND ((table_name='SmartHomes' AND column_name='SchedulesJson') OR (table_name='SmartHomeCommands' AND column_name IN ('Operation','PayloadJson')))",
+        &[],
+    )
+    .await
+    .map(|row| row.get::<_, i64>(0) == 3)
+    .unwrap_or(false)
+}
+
 // Match routing case-insensitively while preserving the once-decoded device identifier.
-fn power_route(path: &str) -> Option<(Uuid, String)> {
+pub(crate) fn device_action_route(path: &str) -> Option<(Uuid, String, DeviceAction)> {
     let segments = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
-    if segments.len() != 9
+    if segments.len() < 9
         || !segments[4].eq_ignore_ascii_case("homes")
         || !segments[6].eq_ignore_ascii_case("devices")
-        || !segments[8].eq_ignore_ascii_case("power")
     {
         return None;
     }
+    let action = if segments.len() == 9 && segments[8].eq_ignore_ascii_case("power") {
+        DeviceAction::Power
+    } else if segments.len() == 9 && segments[8].eq_ignore_ascii_case("schedule") {
+        DeviceAction::ScheduleReplace
+    } else if segments.len() == 10
+        && segments[8].eq_ignore_ascii_case("schedule")
+        && segments[9].eq_ignore_ascii_case("resume")
+    {
+        DeviceAction::ScheduleResume
+    } else {
+        return None;
+    };
     let home = Uuid::parse_str(segments[5]).ok()?;
     let raw = segments[7].as_bytes();
     let mut decoded = Vec::new();
@@ -1705,7 +1605,7 @@ fn power_route(path: &str) -> Option<(Uuid, String)> {
             index += 1;
         }
     }
-    Some((home, String::from_utf8(decoded).ok()?))
+    Some((home, String::from_utf8(decoded).ok()?, action))
 }
 fn command_projection(row: &tokio_postgres::Row, completed: Option<DateTime<Utc>>) -> Value {
     json!({"id":row.get::<_,Uuid>(0),"homeId":row.get::<_,Uuid>(1),"deviceId":row.get::<_,String>(2),"operation":"power.set","on":row.get::<_,bool>(3),
@@ -1744,11 +1644,16 @@ async fn queue_power(
     {
         return Ok(error(StatusCode::BAD_REQUEST, "invalid_command"));
     }
-    const COMMAND: &str = "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\" FROM \"SmartHomeCommands\" WHERE \"Id\"=$1";
-    let existing = tx.query_opt(COMMAND, &[&id]).await?;
+    let command_sql = if state.has_schedules_schema {
+        "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\",\"Operation\",\"PayloadJson\"::text FROM \"SmartHomeCommands\" WHERE \"Id\"=$1"
+    } else {
+        "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\" FROM \"SmartHomeCommands\" WHERE \"Id\"=$1"
+    };
+    let existing = tx.query_opt(command_sql, &[&id]).await?;
     if let Some(command) = &existing
         && (command.get::<_, Uuid>(1) != home
             || command.get::<_, String>(2) != device
+            || (state.has_schedules_schema && command.get::<_, String>(10) != "power.set")
             || command.get::<_, bool>(3) != on)
     {
         return Ok(error(StatusCode::CONFLICT, "command_id_conflict"));
@@ -1772,8 +1677,19 @@ async fn queue_power(
     };
     let changed=tx.query("UPDATE \"SmartHomeCommands\" SET \"Status\"=CASE WHEN \"Status\"='queued' THEN 'expired' ELSE 'unknown' END,\"CompletedAt\"=$2,\"ErrorCode\"=$3 WHERE \"HomeId\"=$1 AND \"Status\" IN ('queued','sent') AND (NOT $4 OR \"ExpiresAt\"<=$2) RETURNING \"Id\"",&[&home,&now,&reason,&online]).await?.iter().map(|r|r.get::<_,Uuid>(0)).collect::<Vec<_>>();
     if existing.is_some() {
-        let current = tx.query_one(COMMAND, &[&id]).await?;
-        let dto = command_projection(&current, changed.contains(&id).then_some(now));
+        let current = tx.query_one(command_sql, &[&id]).await?;
+        let dto = if state.has_schedules_schema {
+            let op: String = current.get(10);
+            let payload_raw: Option<String> = current.get(11);
+            crate::smarthome_schedules::command_projection_with_schedule(
+                &current,
+                changed.contains(&id).then_some(now),
+                &op,
+                payload_raw.as_deref(),
+            )
+        } else {
+            command_projection(&current, changed.contains(&id).then_some(now))
+        };
         tx.commit().await?;
         return Ok(axum::Json(dto).into_response());
     }
@@ -1835,7 +1751,13 @@ async fn queue_power(
     let expires = now + chrono::Duration::seconds(30);
     tx.execute("INSERT INTO \"SmartHomeCommands\" (\"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"Status\",\"ConnectionId\") VALUES ($1,$2,$3,$4,$5,$6,'queued',$7)",&[&id,&home,&device,&on,&now,&expires,&connection]).await?;
     tx.commit().await?;
-    Ok(axum::Json(json!({"id":id,"homeId":home,"deviceId":device,"operation":"power.set","on":on,"createdAt":date(now),"expiresAt":date(expires),"sentAt":null,"status":"queued","completedAt":null,"errorCode":null})).into_response())
+    let mut dto = json!({"id":id,"homeId":home,"deviceId":device,"operation":"power.set","on":on,"createdAt":date(now),"expiresAt":date(expires),"sentAt":null,"status":"queued","completedAt":null,"errorCode":null});
+    if state.has_schedules_schema {
+        dto["expectedVersion"] = Value::Null;
+        dto["expectedRuntimeRevision"] = Value::Null;
+        dto["configuration"] = Value::Null;
+    }
+    Ok(axum::Json(dto).into_response())
 }
 async fn owner_home_lifecycle(
     state: &SmartHomeState,
@@ -1968,7 +1890,7 @@ async fn create_home(
             .into_response(),
     )
 }
-fn date(value: DateTime<Utc>) -> String {
+pub(crate) fn date(value: DateTime<Utc>) -> String {
     let mut s = value.format("%Y-%m-%dT%H:%M:%S").to_string();
     let fraction = value.nanosecond() / 100;
     if fraction != 0 {
@@ -1978,7 +1900,7 @@ fn date(value: DateTime<Utc>) -> String {
     s.push_str("+00:00");
     s
 }
-fn optdate(value: Option<DateTime<Utc>>) -> Value {
+pub(crate) fn optdate(value: Option<DateTime<Utc>>) -> Value {
     value.map(|d| json!(date(d))).unwrap_or(Value::Null)
 }
 async fn dashboard(
@@ -1995,14 +1917,20 @@ async fn dashboard(
     }
     let now = Utc::now();
     let now = now.with_nanosecond(now.nanosecond() / 100 * 100).unwrap();
-    let rows=tx.query("SELECT \"Id\",\"Name\",\"ConnectionId\",\"TokenHash\",\"TokenExpiresAt\",\"LastSeenAt\",\"SnapshotAt\",\"ConnectedAt\",\"AwaitingSnapshot\",\"DevicesJson\"::text FROM \"SmartHomes\" WHERE \"OwnerId\"=$1 ORDER BY \"Name\"",&[&owner]).await?;
+    let homes_sql = if state.has_schedules_schema {
+        "SELECT \"Id\",\"Name\",\"ConnectionId\",\"TokenHash\",\"TokenExpiresAt\",\"LastSeenAt\",\"SnapshotAt\",\"ConnectedAt\",\"AwaitingSnapshot\",\"DevicesJson\"::text,\"SchedulesJson\"::text FROM \"SmartHomes\" WHERE \"OwnerId\"=$1 ORDER BY \"Name\""
+    } else {
+        "SELECT \"Id\",\"Name\",\"ConnectionId\",\"TokenHash\",\"TokenExpiresAt\",\"LastSeenAt\",\"SnapshotAt\",\"ConnectedAt\",\"AwaitingSnapshot\",\"DevicesJson\"::text FROM \"SmartHomes\" WHERE \"OwnerId\"=$1 ORDER BY \"Name\""
+    };
+    let rows = tx.query(homes_sql, &[&owner]).await?;
     let mut homes = Vec::new();
     for row in rows {
         let id: Uuid = row.get(0);
+        let connection_id: Option<String> = row.get(2);
         let last: Option<DateTime<Utc>> = row.get(5);
         let snapshot: Option<DateTime<Utc>> = row.get(6);
         let connected: Option<DateTime<Utc>> = row.get(7);
-        let online = row.get::<_, Option<String>>(2).is_some()
+        let online = connection_id.is_some()
             && row.get::<_, Option<String>>(3).is_some()
             && row
                 .get::<_, Option<DateTime<Utc>>>(4)
@@ -2019,17 +1947,49 @@ async fn dashboard(
         };
         let changed=tx.query("UPDATE \"SmartHomeCommands\" SET \"Status\"=CASE WHEN \"Status\"='queued' THEN 'expired' ELSE 'unknown' END,\"CompletedAt\"=$2,\"ErrorCode\"=$3 WHERE \"HomeId\"=$1 AND \"Status\" IN ('queued','sent') AND (NOT $4 OR \"ExpiresAt\"<=$2) RETURNING \"Id\"",&[&id,&now,&reason,&online]).await?.iter().map(|r|r.get::<_,Uuid>(0)).collect::<Vec<_>>();
         let mut commands = Vec::new();
-        for c in tx.query("SELECT \"Id\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\" FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 ORDER BY \"CreatedAt\" DESC LIMIT 100",&[&id]).await?{
-            let cid:Uuid=c.get(0);commands.push(json!({"id":cid,"homeId":id,"deviceId":c.get::<_,String>(1),"operation":"power.set","on":c.get::<_,bool>(2),"createdAt":date(c.get(3)),"expiresAt":date(c.get(4)),"sentAt":optdate(c.get(5)),"status":c.get::<_,String>(6),"completedAt":if changed.contains(&cid){json!(date(now))}else{optdate(c.get(7))},"errorCode":c.get::<_,Option<String>>(8)}));
+        let commands_sql = if state.has_schedules_schema {
+            "SELECT \"Id\",\"HomeId\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\",\"Operation\",\"PayloadJson\"::text FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 ORDER BY \"CreatedAt\" DESC LIMIT 100"
+        } else {
+            "SELECT \"Id\",\"DeviceId\",\"On\",\"CreatedAt\",\"ExpiresAt\",\"SentAt\",\"Status\",\"CompletedAt\",\"ErrorCode\" FROM \"SmartHomeCommands\" WHERE \"HomeId\"=$1 ORDER BY \"CreatedAt\" DESC LIMIT 100"
+        };
+        for c in tx.query(commands_sql, &[&id]).await? {
+            if state.has_schedules_schema {
+                let cid: Uuid = c.get(0);
+                let op: String = c.get(10);
+                let payload_raw: Option<String> = c.get(11);
+                commands.push(
+                    crate::smarthome_schedules::command_projection_with_schedule(
+                        &c,
+                        changed.contains(&cid).then_some(now),
+                        &op,
+                        payload_raw.as_deref(),
+                    ),
+                );
+            } else {
+                let cid: Uuid = c.get(0);
+                commands.push(json!({"id":cid,"homeId":id,"deviceId":c.get::<_,String>(1),"operation":"power.set","on":c.get::<_,bool>(2),"createdAt":date(c.get(3)),"expiresAt":date(c.get(4)),"sentAt":optdate(c.get(5)),"status":c.get::<_,String>(6),"completedAt":if changed.contains(&cid){json!(date(now))}else{optdate(c.get(7))},"errorCode":c.get::<_,Option<String>>(8)}));
+            }
         }
         let raw: Value = serde_json::from_str(&row.get::<_, String>(9))?;
         let mut devices = Vec::new();
-        if let Some(list) = raw.as_array() {
-            for d in list {
-                devices.push(json!({"id":d.get("Id"),"name":d.get("Name"),"model":d.get("Model"),"online":d.get("Online").and_then(Value::as_bool).unwrap_or(false),"capabilities":d.get("Capabilities").cloned().unwrap_or(json!([])),"power":d.get("Power"),"temperatureCelsius":d.get("TemperatureCelsius"),"updatedAt":d.get("UpdatedAt")}));
-            }
+        let empty_devices = Vec::new();
+        let raw_devices = raw.as_array().unwrap_or(&empty_devices);
+        for d in raw_devices {
+            devices.push(json!({"id":d.get("Id"),"name":d.get("Name"),"model":d.get("Model"),"online":d.get("Online").and_then(Value::as_bool).unwrap_or(false),"capabilities":d.get("Capabilities").cloned().unwrap_or(json!([])),"power":d.get("Power"),"temperatureCelsius":d.get("TemperatureCelsius"),"updatedAt":d.get("UpdatedAt")}));
         }
-        homes.push(json!({"id":id,"name":row.get::<_,String>(1),"online":online,"lastSeenAt":optdate(last),"snapshotAt":optdate(snapshot),"stale":!fresh,"devices":devices,"commands":commands}));
+        let mut home_dto = json!({"id":id,"name":row.get::<_,String>(1),"online":online,"lastSeenAt":optdate(last),"snapshotAt":optdate(snapshot),"stale":!fresh,"devices":devices,"commands":commands});
+        if state.has_schedules_schema {
+            let schedules_json: String = row.get(10);
+            home_dto["schedules"] = Value::Array(crate::smarthome_schedules::schedule_views(
+                fresh,
+                connection_id.as_deref(),
+                connected,
+                raw_devices,
+                &schedules_json,
+                now,
+            ));
+        }
+        homes.push(home_dto);
     }
     tx.commit().await?;
     Ok(json!({"serverTime":date(now),"homes":homes}))
@@ -2110,92 +2070,58 @@ mod production_config_tests {
 }
 
 #[cfg(test)]
-mod pending_agent_tests {
-    use super::*;
+mod agent_http_tests {
+    use super::{agent_connection_header, agent_error_status};
+    use axum::http::{HeaderMap, StatusCode};
 
-    fn pending(
-        connection_id: &str,
-        created: Instant,
-        expires: Instant,
-        active: bool,
-    ) -> PendingAgent {
-        PendingAgent {
-            connection_id: connection_id.to_owned(),
-            created,
-            expires,
-            active,
-        }
+    #[test]
+    fn connection_header_accepts_single_printable_ascii_token() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(agent_connection_header(&headers), None);
+
+        headers.insert("x-agent-connection-id", "conn_123-ABC".parse().unwrap());
+        assert_eq!(agent_connection_header(&headers), Some("conn_123-ABC"));
+
+        headers.append("x-agent-connection-id", "second".parse().unwrap());
+        assert_eq!(agent_connection_header(&headers), None);
+
+        let mut empty = HeaderMap::new();
+        empty.insert("x-agent-connection-id", "".parse().unwrap());
+        assert_eq!(agent_connection_header(&empty), None);
+
+        let mut too_long = HeaderMap::new();
+        too_long.insert("x-agent-connection-id", "a".repeat(129).parse().unwrap());
+        assert_eq!(agent_connection_header(&too_long), None);
     }
 
     #[test]
-    fn pending_expiry_is_exclusive_and_active_entries_never_expire() {
-        let base = Instant::now();
-        let entry = pending("c", base, base + Duration::from_secs(15), false);
-        assert!(pending_agent_is_live(&entry, base));
-        assert!(pending_agent_is_live(
-            &entry,
-            base + Duration::from_millis(14_999)
-        ));
-        assert!(!pending_agent_is_live(
-            &entry,
-            base + Duration::from_secs(15)
-        ));
-        assert!(!pending_agent_is_live(
-            &entry,
-            base.checked_sub(Duration::from_nanos(1)).unwrap()
-        ));
-
-        let active = pending(
-            "c",
-            base,
-            base.checked_sub(Duration::from_secs(1)).unwrap(),
-            true,
+    fn agent_error_statuses_distinguish_auth_conflict_not_found_and_bad_request() {
+        assert_eq!(
+            agent_error_status("invalid_agent"),
+            StatusCode::UNAUTHORIZED
         );
-        assert!(pending_agent_is_live(&active, base));
-        assert!(pending_agent_is_live(
-            &active,
-            base + Duration::from_secs(3600)
-        ));
-    }
-
-    #[test]
-    fn prune_removes_only_inactive_expired_entries() {
-        let base = Instant::now();
-        let mut registry = HashMap::from([
-            (
-                "live".to_owned(),
-                pending("live", base, base + Duration::from_secs(16), false),
-            ),
-            (
-                "expired".to_owned(),
-                pending("expired", base, base + Duration::from_secs(1), false),
-            ),
-            (
-                "active".to_owned(),
-                pending(
-                    "active",
-                    base,
-                    base.checked_sub(Duration::from_secs(1)).unwrap(),
-                    true,
-                ),
-            ),
-            (
-                "future".to_owned(),
-                pending(
-                    "future",
-                    base + Duration::from_secs(10),
-                    base + Duration::from_secs(20),
-                    false,
-                ),
-            ),
-        ]);
-
-        prune_pending_agents(&mut registry, base + Duration::from_secs(2));
-
-        assert!(registry.contains_key("live"));
-        assert!(registry.contains_key("active"));
-        assert!(!registry.contains_key("expired"));
-        assert!(!registry.contains_key("future"));
+        assert_eq!(agent_error_status("forbidden"), StatusCode::FORBIDDEN);
+        assert_eq!(agent_error_status("unknown_command"), StatusCode::NOT_FOUND);
+        assert_eq!(
+            agent_error_status("connection_replaced"),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            agent_error_status("invalid_or_stale_snapshot"),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            agent_error_status("stale_schedule_version"),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            agent_error_status("invalid_connection"),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            agent_error_status("invalid_request"),
+            StatusCode::BAD_REQUEST
+        );
     }
 }
 

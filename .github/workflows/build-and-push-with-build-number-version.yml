@@ -8,6 +8,7 @@ on:
     paths-ignore:
       # These never affect the backend images; skip the rebuild + redeploy for them.
       - 'android-native/**'
+      - 'ios/**'
       - '.github/**'
       - '**/*.md'
   workflow_dispatch:

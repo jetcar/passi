@@ -42,11 +42,13 @@ impl CheckTransport {
             Self::Contract(backend) => backend.send_request("GET", path, "", trace).await,
             Self::Production { client, base, .. } => {
                 let url = base.join(path.trim_start_matches('/'))?;
-                let response = client
-                    .get(url)
-                    .header("custom_trace_id", trace)
-                    .send()
-                    .await?;
+                let request = client.get(url).header("custom_trace_id", trace);
+                let response = crate::observability::send_traced(
+                    client,
+                    "GET /passiapi/api/auth/check",
+                    request,
+                )
+                .await?;
                 let status = response.status();
                 let body = response.bytes().await?;
                 if body.len() > 1_048_576 {

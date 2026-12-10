@@ -281,7 +281,12 @@ impl LoginBackend {
                         .header("content-type", "application/json; charset=utf-8")
                         .body(body.to_owned());
                 }
-                let response = request.send().await?;
+                let response = crate::observability::send_traced(
+                    client,
+                    "POST /passiapi/api/auth/start",
+                    request,
+                )
+                .await?;
                 let status = response.status();
                 let bytes = response.bytes().await?;
                 if bytes.len() > 1_048_576 {

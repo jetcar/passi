@@ -19,6 +19,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Contract configuration is forbidden in production".into());
     }
+    let service_name =
+        environment_value("PASSI_TRACE_SERVICE_NAME").unwrap_or_else(|| "PassiRust".into());
+    let trace_project = environment_value("PASSI_TRACE_PROJECT_ID");
+    let trace_exporter =
+        match passi_backend::cloud_trace::TraceExporter::from_environment(production)? {
+            Some((exporter, worker)) => {
+                let project = Some(exporter.project_id().to_owned());
+                let name = exporter.service_name().to_owned();
+                passi_backend::observability::init_tracing(Some(exporter), name, project);
+                tokio::spawn(worker.run());
+                true
+            }
+            None => {
+                passi_backend::observability::init_tracing(None, service_name, trace_project);
+                false
+            }
+        };
     let postgres_url = environment_value("PASSI_POSTGRES_URL");
     let redis_url = environment_value("PASSI_REDIS_URL");
     let notification_directory =
@@ -244,7 +261,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     passi_backend::observability::event(
         "startup",
-        serde_json::json!({"listen": listener.local_addr()?.to_string()}),
+        serde_json::json!({
+            "listen": listener.local_addr()?.to_string(),
+            "cloud_trace": trace_exporter,
+        }),
     );
     if let Some(tls_listener) = tls_listener {
         eprintln!(

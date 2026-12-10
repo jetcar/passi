@@ -76,6 +76,7 @@ services:
     environment:
       PASSI_RUST_LISTEN: 0.0.0.0:5090
       PASSI_MCP_CONFIG: /run/passi/mcp-config.json
+      PASSI_WEBAPP_WWWROOT: /app/webapp
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5090/health || exit 1"]
       interval: 10s

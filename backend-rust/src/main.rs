@@ -89,6 +89,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         _ => return Err("PASSI_POSTGRES_URL and PASSI_REDIS_URL must be supplied together".into()),
     };
+    let application = match passi_backend::webapp_static::WebAppStatic::from_environment()? {
+        Some(static_files) => {
+            passi_backend::webapp_static::with_webapp_static(application, static_files)
+        }
+        None => application,
+    };
     let oidc_database = environment_value("PASSI_OIDC_POSTGRES_URL");
     let login_backend = passi_backend::oidc_login::LoginBackend::from_environment(address)?;
     let check_backend = passi_backend::oidc_check::CheckBackend::from_environment(address).await?;

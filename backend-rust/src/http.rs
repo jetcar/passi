@@ -112,11 +112,14 @@ async fn public_endpoint(
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
         && route.eq_ignore_ascii_case("/api/signup/deleteconfirmation");
-    let is_delete_code = state
-        .as_ref()
-        .is_some_and(|s| s.transaction_config.is_some() && s.notification_directory.is_some())
-        && crate::contract_delete_email::enabled()
-        && !encoded_slash
+    let is_delete_code = state.as_ref().is_some_and(|s| {
+        signup_delete_enabled(
+            s.transaction_config.is_some(),
+            s.notification_directory.is_some() && crate::contract_delete_email::enabled(),
+            s.signup_email.is_some(),
+            s.do_not_send_mail,
+        )
+    }) && !encoded_slash
         && route.eq_ignore_ascii_case("/api/signup/delete");
     let is_post = is_delete_code
         || is_delete_confirmation
@@ -297,10 +300,28 @@ fn valid_correlation_id(value: &str) -> bool {
         })
 }
 
+fn signup_delete_enabled(
+    has_transactions: bool,
+    contract_ready: bool,
+    has_smtp: bool,
+    do_not_send_mail: bool,
+) -> bool {
+    has_transactions && (contract_ready || has_smtp || do_not_send_mail)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn signup_delete_route_requires_transactions_and_delivery_or_disabled() {
+        assert!(!signup_delete_enabled(false, true, true, true));
+        assert!(!signup_delete_enabled(true, false, false, false));
+        assert!(signup_delete_enabled(true, true, false, false));
+        assert!(signup_delete_enabled(true, false, true, false));
+        assert!(signup_delete_enabled(true, false, false, true));
+    }
 
     #[test]
     fn time_uses_dotnet_epoch_and_100ns_units() {

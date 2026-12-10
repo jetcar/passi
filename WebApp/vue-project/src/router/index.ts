@@ -64,6 +64,10 @@ const router = createRouter({
             name: 'OAuthApps',
             component: () => import('../views/OAuthApps.vue')
         },
+        {
+            path: '/Home/RegisterApp',
+            redirect: '/OAuthApps'
+        },
     ]
 })
 

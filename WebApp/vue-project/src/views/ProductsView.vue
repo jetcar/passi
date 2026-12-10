@@ -1,12 +1,18 @@
 <script setup lang="ts">
-import { onMounted } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { computed, ref } from 'vue'
 
-const { locale } = useI18n()
-
-type Action = { href: string; labelKey: string; icon: string; className: string; route?: boolean }
+type Category = 'all' | 'services' | 'openSource' | 'research'
+type Action = {
+  href: string
+  labelKey: string
+  icon: string
+  className: string
+  route?: boolean
+  sameTab?: boolean
+}
 type Product = {
   key: string
+  categories: Exclude<Category, 'all'>[]
   icon: string
   iconClass: string
   badgeKey: string
@@ -17,51 +23,136 @@ type Product = {
   playStore?: boolean
 }
 
+const activeFilter = ref<Category>('all')
+
 const products: Product[] = [
   {
-    key: 'finance', icon: 'bi-wallet2', iconClass: 'bg-finance', badgeKey: 'personalFinance', badgeClass: 'bg-success', featureClass: 'text-success',
+    key: 'passi',
+    categories: ['services', 'openSource'],
+    icon: 'bi-fingerprint',
+    iconClass: '',
+    badgeKey: 'openSource',
+    badgeClass: 'bg-success',
+    featureClass: 'text-success',
+    actions: [
+      { href: '/OAuthApps', labelKey: 'products.registerWebsite', icon: 'bi-tools', className: 'btn-primary', route: true },
+      { href: 'https://github.com/jetcar/passi', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-outline-secondary' },
+    ],
+    extra: 'demo',
+    playStore: true,
+  },
+  {
+    key: 'finance',
+    categories: ['services'],
+    icon: 'bi-wallet2',
+    iconClass: 'bg-finance',
+    badgeKey: 'personalFinance',
+    badgeClass: 'bg-success',
+    featureClass: 'text-success',
     actions: [
       { href: '/products/finance', labelKey: 'products.items.finance.learnMore', icon: 'bi-info-circle', className: 'btn-success', route: true },
       { href: 'https://finance.passi.cloud/', labelKey: 'products.items.finance.open', icon: 'bi-box-arrow-up-right', className: 'btn-outline-secondary' },
     ],
   },
   {
-    key: 'passi', icon: 'bi-fingerprint', iconClass: '', badgeKey: 'openSource', badgeClass: 'bg-success', featureClass: 'text-success',
+    key: 'smarthome',
+    categories: ['services', 'openSource'],
+    icon: 'bi-house-heart-fill',
+    iconClass: 'bg-smarthome',
+    badgeKey: 'cloudService',
+    badgeClass: 'bg-primary',
+    featureClass: 'text-primary',
     actions: [
-      { href: 'https://github.com/jetcar/passi', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-primary' },
-      { href: '/Home/RegisterApp', labelKey: 'products.registerWebsite', icon: 'bi-tools', className: 'btn-outline-secondary' },
-    ], extra: 'demo', playStore: true,
+      { href: '/smart-home', labelKey: 'products.items.smarthome.open', icon: 'bi-house-heart', className: 'btn-primary', route: true },
+      { href: 'https://github.com/jetcar/xiaomi-local-home', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-outline-secondary' },
+    ],
   },
   {
-    key: 'eid', icon: 'bi-credit-card-2-front-fill', iconClass: 'bg-info', badgeKey: 'openSource', badgeClass: 'bg-info', featureClass: 'text-info',
+    key: 'mail',
+    categories: ['services'],
+    icon: 'bi-envelope-at-fill',
+    iconClass: 'bg-mail',
+    badgeKey: 'cloudService',
+    badgeClass: 'bg-info text-dark',
+    featureClass: 'text-info',
+    actions: [
+      { href: '/mailler', labelKey: 'products.items.mail.open', icon: 'bi-envelope-open', className: 'btn-info text-white', sameTab: true },
+      { href: 'https://github.com/jetcar/passi', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-outline-secondary' },
+    ],
+  },
+  {
+    key: 'table',
+    categories: ['services', 'research'],
+    icon: 'bi-dice-5-fill',
+    iconClass: 'bg-table',
+    badgeKey: 'inDevelopment',
+    badgeClass: 'bg-warning text-dark',
+    featureClass: 'text-warning',
+    actions: [
+      { href: '/board-games/', labelKey: 'products.items.table.open', icon: 'bi-dice-5', className: 'btn-dark', sameTab: true },
+    ],
+  },
+  {
+    key: 'eid',
+    categories: ['openSource'],
+    icon: 'bi-credit-card-2-front-fill',
+    iconClass: 'bg-info',
+    badgeKey: 'openSource',
+    badgeClass: 'bg-info',
+    featureClass: 'text-info',
     actions: [
       { href: 'https://github.com/jetcar/eid-openidc', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-info text-white' },
       { href: 'https://github.com/jetcar/eid-openidc#readme', labelKey: 'common.documentation', icon: 'bi-book', className: 'btn-outline-secondary' },
-    ], extra: 'star',
+    ],
+    extra: 'star',
   },
   {
-    key: 'crashes', icon: 'bi-car-front-fill', iconClass: 'bg-danger', badgeKey: 'openData', badgeClass: 'bg-danger', featureClass: 'text-danger',
+    key: 'crashes',
+    categories: ['openSource'],
+    icon: 'bi-car-front-fill',
+    iconClass: 'bg-crashes',
+    badgeKey: 'openData',
+    badgeClass: 'bg-danger',
+    featureClass: 'text-danger',
     actions: [
       { href: 'https://github.com/jetcar/tallinn-crashes', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-danger' },
       { href: 'https://github.com/jetcar/tallinn-crashes/blob/main/REPORT.md', labelKey: 'common.report', icon: 'bi-bar-chart', className: 'btn-outline-secondary' },
     ],
   },
   {
-    key: 'streamdek', icon: 'bi-grid-3x3-gap-fill', iconClass: 'bg-streamdek', badgeKey: 'openSource', badgeClass: 'bg-primary', featureClass: 'text-primary',
+    key: 'streamdek',
+    categories: ['openSource'],
+    icon: 'bi-grid-3x3-gap-fill',
+    iconClass: 'bg-streamdek',
+    badgeKey: 'openSource',
+    badgeClass: 'bg-primary',
+    featureClass: 'text-primary',
     actions: [
       { href: 'https://github.com/jetcar/streamdek', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-primary' },
       { href: 'https://github.com/jetcar/streamdek/releases/latest', labelKey: 'common.download', icon: 'bi-download', className: 'btn-outline-secondary' },
     ],
   },
   {
-    key: 'economy', icon: 'bi-diagram-3-fill', iconClass: 'bg-success', badgeKey: 'openResearch', badgeClass: 'bg-success', featureClass: 'text-success',
+    key: 'economy',
+    categories: ['research'],
+    icon: 'bi-diagram-3-fill',
+    iconClass: 'bg-economy',
+    badgeKey: 'openResearch',
+    badgeClass: 'bg-success',
+    featureClass: 'text-success',
     actions: [
       { href: 'https://github.com/jetcar/deksirip', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-success' },
       { href: 'https://github.com/jetcar/deksirip/blob/main/README.en.md', labelKey: 'products.readConcept', icon: 'bi-book', className: 'btn-outline-secondary' },
     ],
   },
   {
-    key: 'charp2p', icon: 'bi-chat-dots-fill', iconClass: 'bg-warning', badgeKey: 'inDevelopment', badgeClass: 'bg-warning text-dark', featureClass: 'text-warning',
+    key: 'charp2p',
+    categories: ['openSource', 'research'],
+    icon: 'bi-chat-dots-fill',
+    iconClass: 'bg-table',
+    badgeKey: 'inDevelopment',
+    badgeClass: 'bg-warning text-dark',
+    featureClass: 'text-warning',
     actions: [
       { href: 'https://github.com/jetcar/charp2p', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-warning' },
       { href: 'https://github.com/jetcar/charp2p#readme', labelKey: 'common.documentation', icon: 'bi-book', className: 'btn-outline-secondary' },
@@ -69,16 +160,23 @@ const products: Product[] = [
   },
 ]
 
-const featureKeys = (product: Product) => Array.from({ length: 5 }, (_, index) => `products.items.${product.key}.feature${index + 1}`)
+const filterOptions: { key: Category; labelKey: string }[] = [
+  { key: 'all', labelKey: 'products.filters.all' },
+  { key: 'services', labelKey: 'products.filters.services' },
+  { key: 'openSource', labelKey: 'products.filters.openSource' },
+  { key: 'research', labelKey: 'products.filters.research' },
+]
 
-onMounted(() => {
-  const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-      if (entry.isIntersecting) entry.target.classList.add('visible')
-    })
-  })
-  document.querySelectorAll('.product-card').forEach(el => observer.observe(el))
-})
+const countFor = (category: Category) =>
+  category === 'all' ? products.length : products.filter(p => p.categories.includes(category)).length
+
+const filteredProducts = computed(() =>
+  activeFilter.value === 'all'
+    ? products
+    : products.filter(p => p.categories.includes(activeFilter.value as Exclude<Category, 'all'>))
+)
+
+const featureKeys = (product: Product) => Array.from({ length: 5 }, (_, index) => `products.items.${product.key}.feature${index + 1}`)
 </script>
 
 <template>
@@ -86,27 +184,29 @@ onMounted(() => {
     <section class="products-header bg-gradient text-white py-5">
       <div class="container text-center">
         <h1 class="display-4 fw-bold mb-3">{{ $t('products.title') }}</h1>
-        <p class="lead">{{ $t('products.subtitle') }}</p>
+        <p class="lead mb-4">{{ $t('products.subtitle') }}</p>
+        <div class="d-flex justify-content-center gap-2 flex-wrap">
+          <button
+            v-for="option in filterOptions"
+            :key="option.key"
+            type="button"
+            class="btn filter-pill"
+            :class="activeFilter === option.key ? 'btn-light text-dark fw-semibold' : 'btn-outline-light'"
+            @click="activeFilter = option.key"
+          >
+            {{ $t(option.labelKey) }}
+            <span class="badge ms-1" :class="activeFilter === option.key ? 'bg-dark text-white' : 'bg-light text-dark'">
+              {{ countFor(option.key) }}
+            </span>
+          </button>
+        </div>
       </div>
     </section>
 
     <section class="products-section py-5">
       <div class="container">
         <div class="row g-4">
-          <div class="col-lg-6">
-            <div class="product-card h-100">
-              <div class="product-header">
-                <div class="product-icon bg-warning text-dark"><i class="bi bi-dice-5"></i></div>
-                <h3 class="product-title">Passi Table</h3>
-                <span class="badge bg-warning text-dark">{{ $t('products.badges.inDevelopment') }}</span>
-              </div>
-              <div class="product-body">
-                <p class="product-description">{{ locale === 'ru' ? 'Платформа для разных игр на ТВ и телефонах: своя библиотека, автоматические правила и подсказки. Добавляйте собственные игры. В планах — ИИ-агент, который подготовит цифровую версию по фото компонентов и правилам.' : 'A platform for games on your TV and phones: your own library, automatic rules and helpful guidance. Add games of your own. Planned: an AI agent that prepares a digital draft from component photos and rules.' }}</p>
-                <a href="/board-games/" class="btn btn-dark">{{ locale === 'ru' ? 'Посмотреть идею и записаться ↗' : 'See the idea and join early access ↗' }}</a>
-              </div>
-            </div>
-          </div>
-          <div v-for="product in products" :key="product.key" class="col-lg-6">
+          <div v-for="product in filteredProducts" :key="product.key" class="col-lg-6">
             <div class="product-card h-100">
               <div class="product-header">
                 <div class="product-icon" :class="product.iconClass"><i class="bi" :class="product.icon"></i></div>
@@ -128,6 +228,9 @@ onMounted(() => {
                     <router-link v-if="action.route" :to="action.href" class="btn" :class="action.className">
                       <i class="bi me-2" :class="action.icon"></i>{{ $t(action.labelKey) }}
                     </router-link>
+                    <a v-else-if="action.sameTab" :href="action.href" class="btn" :class="action.className">
+                      <i class="bi me-2" :class="action.icon"></i>{{ $t(action.labelKey) }}
+                    </a>
                     <a v-else :href="action.href" target="_blank" rel="noopener noreferrer" class="btn" :class="action.className">
                       <i class="bi me-2" :class="action.icon"></i>{{ $t(action.labelKey) }}
                     </a>
@@ -137,17 +240,17 @@ onMounted(() => {
                   <small class="text-muted">{{ $t(`products.items.${product.key}.tech`) }}</small>
                 </div>
                 <div v-if="product.extra === 'demo'" class="mt-3">
-                  <a href="https://www.youtube.com/watch?v=Koe_8YcmYkU" target="_blank" class="text-decoration-none">
+                  <a href="https://www.youtube.com/watch?v=Koe_8YcmYkU" target="_blank" rel="noopener noreferrer" class="text-decoration-none">
                     <i class="bi bi-play-circle-fill text-danger"></i><span class="text-muted ms-1">{{ $t('products.watchDemoVideo') }}</span>
                   </a>
                 </div>
                 <div v-if="product.extra === 'star'" class="mt-3">
-                  <a href="https://github.com/jetcar/eid-openidc" target="_blank" class="text-decoration-none">
+                  <a href="https://github.com/jetcar/eid-openidc" target="_blank" rel="noopener noreferrer" class="text-decoration-none">
                     <i class="bi bi-star-fill text-warning"></i><span class="text-muted ms-1">{{ $t('products.starGithub') }}</span>
                   </a>
                 </div>
                 <div v-if="product.playStore" class="mt-3">
-                  <a href="https://play.google.com/store/apps/details?id=com.passi.cloud.passi_android" target="_blank">
+                  <a href="https://play.google.com/store/apps/details?id=com.passi.cloud.passi_android" target="_blank" rel="noopener noreferrer">
                     <img src="/img/en_badge_web_generic.png" :alt="$t('common.googlePlay')" style="max-width: 150px">
                   </a>
                 </div>
@@ -172,14 +275,19 @@ onMounted(() => {
 <style scoped>
 .products-header { padding: 60px 0; }
 .bg-gradient { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
+.filter-pill { border-radius: 999px; }
 .products-section { padding: 60px 0; }
-.product-card { background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.1); overflow: hidden; transition: all .4s ease; opacity: 0; transform: translateY(30px); }
-.product-card.visible { opacity: 1; transform: translateY(0); }
-.product-card:hover { transform: translateY(-10px); box-shadow: 0 20px 40px rgba(0,0,0,.15); }
+.product-card { background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.1); overflow: hidden; transition: transform .3s ease, box-shadow .3s ease; }
+.product-card:hover { transform: translateY(-6px); box-shadow: 0 20px 40px rgba(0,0,0,.15); }
 .product-header { padding: 2rem; background: linear-gradient(135deg, #f5f7fa 0%, #c3cfe2 100%); position: relative; }
 .product-icon { width: 80px; height: 80px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border-radius: 20px; display: flex; align-items: center; justify-content: center; margin-bottom: 1rem; box-shadow: 0 5px 15px rgba(102,126,234,.3); }
 .product-icon.bg-info { background: linear-gradient(135deg, #0dcaf0 0%, #0a7ea3 100%); }
 .product-icon.bg-finance { background: linear-gradient(135deg, #20c997 0%, #198754 100%); }
+.product-icon.bg-smarthome { background: linear-gradient(135deg, #0d6efd 0%, #0a58ca 100%); }
+.product-icon.bg-mail { background: linear-gradient(135deg, #0dcaf0 0%, #2563eb 100%); }
+.product-icon.bg-table { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); }
+.product-icon.bg-crashes { background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%); }
+.product-icon.bg-economy { background: linear-gradient(135deg, #10b981 0%, #047857 100%); }
 .product-icon.bg-streamdek { background: linear-gradient(135deg, #2563eb 0%, #7c3aed 100%); }
 .product-icon i { font-size: 2.5rem; color: white; }
 .product-title { font-size: 1.75rem; font-weight: bold; margin-bottom: .5rem; color: #2d3748; }

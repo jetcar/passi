@@ -164,20 +164,23 @@ impl SmtpSignupSender {
         .render()
         .map_err(|()| "Failed to render signup email".to_owned())?;
 
-        for attempt in 0..MAX_ATTEMPTS {
-            if self
-                .transport
-                .deliver(&self.from.addr, &recipient_addrs, &rendered)
-                .await
-                .is_ok()
-            {
-                return Ok(());
+        crate::observability::trace_span("smtp.send", async {
+            for attempt in 0..MAX_ATTEMPTS {
+                if self
+                    .transport
+                    .deliver(&self.from.addr, &recipient_addrs, &rendered)
+                    .await
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+                if attempt + 1 < MAX_ATTEMPTS {
+                    tokio::time::sleep(self.retry_delay).await;
+                }
             }
-            if attempt + 1 < MAX_ATTEMPTS {
-                tokio::time::sleep(self.retry_delay).await;
-            }
-        }
-        Err("Signup SMTP delivery failed after retries".to_owned())
+            Err("Signup SMTP delivery failed after retries".to_owned())
+        })
+        .await
     }
 }
 

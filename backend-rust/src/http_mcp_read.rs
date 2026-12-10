@@ -196,7 +196,11 @@ impl McpReadState {
         }))
     }
     async fn document(&self, url: url::Url) -> Result<Value, ()> {
-        let response = self.client.get(url).send().await.map_err(|_| ())?;
+        let span_name = format!("GET {}", url.path());
+        let request = self.client.get(url);
+        let response = crate::observability::send_traced(&self.client, &span_name, request)
+            .await
+            .map_err(|_| ())?;
         if !response.status().is_success() {
             return Err(());
         }

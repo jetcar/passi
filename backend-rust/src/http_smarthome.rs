@@ -420,14 +420,13 @@ impl SmartHomeState {
         true
     }
     async fn document(&self, url: &str) -> Option<Value> {
-        let mut response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .ok()?
-            .error_for_status()
-            .ok()?;
+        let request = self.client.get(url);
+        let mut response =
+            crate::observability::send_traced(&self.client, "GET smarthome.document", request)
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?;
         if response.content_length().is_some_and(|n| n > 65536) {
             return None;
         }

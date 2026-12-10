@@ -17,6 +17,9 @@ services:
     environment:
       PASSI_RUST_LISTEN: 0.0.0.0:5088
       PASSI_SESSION_TIMEOUT_SECONDS: 120
+      PASSI_TRACE_CREDENTIALS_PATH: /home/creds/passi-165ca-61388224f2b1.json
+      PASSI_TRACE_PROJECT_ID: passi-165ca
+      PASSI_TRACE_SERVICE_NAME: PassiApi
     entrypoint:
       - /bin/sh
       - -c
@@ -41,11 +44,15 @@ services:
     env_file:
       - ../passi_config/oidc-rust.env
     volumes:
+      - ../creds:/home/creds:ro
       - ../passi_config/oidc:/run/secrets/oidc:ro
     ports:
       - "127.0.0.1:15089:5089"
     environment:
       PASSI_RUST_LISTEN: 0.0.0.0:5089
+      PASSI_TRACE_CREDENTIALS_PATH: /home/creds/passi-165ca-61388224f2b1.json
+      PASSI_TRACE_PROJECT_ID: passi-165ca
+      PASSI_TRACE_SERVICE_NAME: PassiOpenIdc
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5089/health || exit 1"]
       interval: 10s
@@ -71,6 +78,7 @@ services:
     env_file:
       - ../passi_config/webapp-rust.env
     volumes:
+      - ../creds:/home/creds:ro
       - ../passi_config/webapp-rust:/run/passi:ro
     ports:
       - "127.0.0.1:15090:5090"
@@ -78,6 +86,9 @@ services:
       PASSI_RUST_LISTEN: 0.0.0.0:5090
       PASSI_MCP_CONFIG: /run/passi/mcp-config.json
       PASSI_WEBAPP_WWWROOT: /app/webapp
+      PASSI_TRACE_CREDENTIALS_PATH: /home/creds/passi-165ca-61388224f2b1.json
+      PASSI_TRACE_PROJECT_ID: passi-165ca
+      PASSI_TRACE_SERVICE_NAME: PassiWebApp
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:5090/health || exit 1"]
       interval: 10s

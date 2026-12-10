@@ -405,7 +405,10 @@ impl OAuthBff {
                     .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
                     .body(body.to_owned());
             }
-            let response = request.send().await.ok()?;
+            let span_name = format!("{method} /api/clients{path}");
+            let response = crate::observability::send_traced(&self.client, &span_name, request)
+                .await
+                .ok()?;
             let status = response.status();
             let location = response
                 .headers()

@@ -147,12 +147,11 @@ impl McpDiscoveryState {
     }
 
     async fn metadata(&self) -> Result<String, StatusCode> {
-        let response = self
-            .client
-            .get(self.endpoint.clone())
-            .send()
-            .await
-            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let request = self.client.get(self.endpoint.clone());
+        let response =
+            crate::observability::send_traced(&self.client, "GET /openidc/.well-known", request)
+                .await
+                .map_err(|_| StatusCode::BAD_GATEWAY)?;
         if !response.status().is_success() {
             return Err(StatusCode::BAD_GATEWAY);
         }

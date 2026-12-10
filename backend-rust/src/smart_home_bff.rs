@@ -129,6 +129,7 @@ impl SmartHomeBff {
         }
         // One deadline includes connection, headers and the entire response body.
         tokio::time::timeout(Duration::from_secs(10), async {
+            let span_name = format!("{method} {}", target.path());
             let mut request = self.client.request(method, target).bearer_auth(token);
             if let Some(raw) = body {
                 request = request
@@ -138,7 +139,9 @@ impl SmartHomeBff {
                     )
                     .body(raw.to_owned());
             }
-            let response = request.send().await.map_err(|_| ())?;
+            let response = crate::observability::send_traced(&self.client, &span_name, request)
+                .await
+                .map_err(|_| ())?;
             let status = response.status();
             let bytes = response.bytes().await.map_err(|_| ())?;
             Ok((status, bytes.to_vec()))

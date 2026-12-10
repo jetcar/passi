@@ -201,17 +201,21 @@ impl WebLogin {
         .then_some(url)
     }
     async fn discovery(&self) -> Option<Value> {
-        let response = self
+        let request = self
             .client
             .get(
                 self.origin
                     .join("openidc/.well-known/openid-configuration")
                     .ok()?,
             )
-            .header("custom_trace_id", uuid::Uuid::new_v4().to_string())
-            .send()
-            .await
-            .ok()?;
+            .header("custom_trace_id", uuid::Uuid::new_v4().to_string());
+        let response = crate::observability::send_traced(
+            &self.client,
+            "GET /openidc/.well-known/openid-configuration",
+            request,
+        )
+        .await
+        .ok()?;
         if !response.status().is_success() {
             return None;
         }
@@ -316,7 +320,7 @@ impl WebLogin {
                 self.endpoint(discovery.get("token_endpoint")?.as_str()?)?
             }
         };
-        let response = self
+        let request = self
             .client
             .post(endpoint)
             .header("custom_trace_id", uuid::Uuid::new_v4().to_string())
@@ -326,9 +330,10 @@ impl WebLogin {
                 ("redirect_uri", redirect),
                 ("client_id", self.client_id.as_str()),
                 ("code_verifier", pending.verifier.as_str()),
-            ])
-            .send()
-            .await;
+            ]);
+        let response =
+            crate::observability::send_traced(&self.client, "POST /openidc/connect/token", request)
+                .await;
         let response = match response {
             Ok(value) => value,
             Err(error) => return fail(&format!("token transport: {error}")),
@@ -410,12 +415,16 @@ impl WebLogin {
             ("thumbprint", thumb.as_str()),
             ("username", username.as_str()),
         ]);
-        let response = self
+        let request = self
             .client
             .get(session_url)
-            .header("custom_trace_id", uuid::Uuid::new_v4().to_string())
-            .send()
-            .await;
+            .header("custom_trace_id", uuid::Uuid::new_v4().to_string());
+        let response = crate::observability::send_traced(
+            &self.client,
+            "GET /passiapi/api/Auth/session",
+            request,
+        )
+        .await;
         let response = match response {
             Ok(value) => value,
             Err(error) => return fail(&format!("session transport: {error}")),

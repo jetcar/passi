@@ -84,3 +84,7 @@ Debug
 /BackendContractTests/TestResults/
 /MaillerContractTests/TestResults/
 /.codex-remote-attachments/
+
+/ios/*.xcodeproj/
+/build/ios-*/
+*.ipa

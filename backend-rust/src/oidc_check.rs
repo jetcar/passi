@@ -277,13 +277,25 @@ impl CheckBackend {
         }
     }
 
-    pub(crate) async fn check(&self, query: Option<&str>, headers: &HeaderMap) -> Response {
-        let error = |message: &str| {
-            crate::http_format::json(StatusCode::BAD_REQUEST, json!({"errors":message}), headers)
-        };
-        let Some(id) = crate::http_sessions::bind_string(query, "client_id") else {
-            return error("Invalid client_id");
-        };
+    pub(crate) fn is_production(&self) -> bool {
+        matches!(self.transport, CheckTransport::Production { .. })
+    }
+
+    pub(crate) fn redis(&self) -> &RedisStore {
+        &self.redis
+    }
+
+    pub(crate) fn is_redirect_allowed(
+        requested: Option<&str>,
+        client: &serde_json::Map<String, Value>,
+    ) -> bool {
+        allowed(requested, client)
+    }
+
+    pub(crate) async fn resolve_client(
+        &self,
+        id: &str,
+    ) -> Result<Option<serde_json::Map<String, Value>>, StatusCode> {
         let client = match self
             .redis
             .get_raw(&format!("OpenIDC.Models.OidcClient.oidc:client:{id}"))
@@ -301,27 +313,58 @@ impl CheckBackend {
             }) {
             Ok(Some(Value::Object(client))) => Some(client),
             Ok(None | Some(Value::Null)) => None,
-            _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            _ => return Err(StatusCode::INTERNAL_SERVER_ERROR),
         };
-        let client = match client {
-            Some(client) => client,
-            None => match crate::oidc_clients::dynamic_client(&self.redis, &id).await {
-                Ok(Some(client)) => client,
-                Ok(None) => match &self.database {
-                    Some(database) => match database.query_opt("SELECT \"ClientType\", \"RedirectUris\" FROM \"RegisteredClients\" WHERE \"ClientId\"=$1", &[&id]).await {
-                        Ok(Some(row)) => {
-                            let kind: String = match row.try_get(0) { Ok(v) => v, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-                            let uris: Vec<Option<String>> = match row.try_get(1) { Ok(v) => v, Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response() };
-                            let public = kind != "web";
-                            serde_json::from_value(json!({"IsPublicClient":public,"RedirectUris":uris.into_iter().flatten().collect::<Vec<_>>() })).unwrap()
-                        }
-                        Ok(None) => return error("Invalid client_id"),
-                        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-                    },
-                    None => return error("Invalid client_id"),
+        if let Some(client) = client {
+            return Ok(Some(client));
+        }
+        match crate::oidc_clients::dynamic_client(&self.redis, id).await {
+            Ok(Some(client)) => Ok(Some(client)),
+            Ok(None) => match &self.database {
+                Some(database) => match database
+                    .query_opt(
+                        "SELECT \"ClientType\", \"RedirectUris\", \"DisplayName\" FROM \"RegisteredClients\" WHERE \"ClientId\"=$1",
+                        &[&id],
+                    )
+                    .await
+                {
+                    Ok(Some(row)) => {
+                        let kind: String = row.try_get(0).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                        let uris: Vec<Option<String>> = row.try_get(1).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                        let display_name: String = row.try_get(2).unwrap_or_else(|_| id.to_owned());
+                        let public = kind != "web";
+                        Ok(Some(
+                            serde_json::from_value(json!({
+                                "DisplayName": display_name,
+                                "IsPublicClient": public,
+                                "RequiresPkce": public,
+                                "IsDynamic": false,
+                                "AllowedScopes": ["openid", "profile", "email"],
+                                "RedirectUris": uris.into_iter().flatten().collect::<Vec<_>>()
+                            }))
+                            .unwrap(),
+                        ))
+                    }
+                    Ok(None) => Ok(None),
+                    Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
                 },
-                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                None => Ok(None),
             },
+            Err(_) => Err(StatusCode::INTERNAL_SERVER_ERROR),
+        }
+    }
+
+    pub(crate) async fn check(&self, query: Option<&str>, headers: &HeaderMap) -> Response {
+        let error = |message: &str| {
+            crate::http_format::json(StatusCode::BAD_REQUEST, json!({"errors":message}), headers)
+        };
+        let Some(id) = crate::http_sessions::bind_string(query, "client_id") else {
+            return error("Invalid client_id");
+        };
+        let client = match self.resolve_client(&id).await {
+            Ok(Some(client)) => client,
+            Ok(None) => return error("Invalid client_id"),
+            Err(status) => return status.into_response(),
         };
         let redirect = crate::http_sessions::bind_string(query, "redirect_uri");
         if !allowed(redirect.as_deref(), &client) {
@@ -330,6 +373,15 @@ impl CheckBackend {
             );
         }
         let session = crate::http_sessions::bind_string(query, "sessionId").unwrap_or_default();
+        if self.is_production() {
+            match crate::oidc_authorize::is_session_bound(self, &session, query, headers).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error("Login session is missing, expired, or invalid.");
+                }
+                Err(()) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
         // The production controller concatenates this query without escaping.
         let path = format!("{}?sessionId={session}", self.transport.check_path());
         let result = self.request(&path).await;
@@ -345,6 +397,12 @@ impl CheckBackend {
                 if let Some(thumb) = thumb {
                     match self.issue(query, &response, &thumb, &session).await {
                         Ok(Some(url)) => {
+                            if self.is_production() {
+                                crate::oidc_authorize::consume_login_session(
+                                    self, &session, query, headers,
+                                )
+                                .await;
+                            }
                             return crate::http_format::json(
                                 StatusCode::OK,
                                 json!({"redirect_url":url}),

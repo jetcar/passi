@@ -34,6 +34,7 @@ mod http_unlink_device;
 mod mcp_production;
 mod news_context;
 mod news_markdown;
+mod oidc_authorize;
 pub mod oidc_check;
 mod oidc_claims;
 pub mod oidc_clients;

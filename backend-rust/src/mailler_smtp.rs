@@ -16,7 +16,7 @@ use tokio_rustls::{
     },
 };
 
-pub(super) fn mailboxes(raw: &str) -> Result<Vec<SingleInfo>, ()> {
+pub(crate) fn mailboxes(raw: &str) -> Result<Vec<SingleInfo>, ()> {
     if raw.chars().any(|c| c.is_control()) {
         return Err(());
     }
@@ -67,7 +67,7 @@ fn content(kind: &str, body: &str, single: bool) -> String {
     }
     out
 }
-pub(super) struct Message<'a> {
+pub(crate) struct Message<'a> {
     pub from: &'a SingleInfo,
     pub to: &'a [SingleInfo],
     pub cc: &'a [SingleInfo],
@@ -113,7 +113,7 @@ enum Security {
     Tls,
 }
 
-pub(super) struct Transport {
+pub(crate) struct Transport {
     host: String,
     port: u16,
     security: Security,
@@ -138,7 +138,7 @@ impl Transport {
         }
     }
 
-    pub(super) fn from_config(config: &Value) -> Result<Option<Self>, &'static str> {
+    pub(crate) fn from_config(config: &Value) -> Result<Option<Self>, &'static str> {
         let Some(smtp) = config.get("smtp") else {
             return Ok(None);
         };
@@ -258,7 +258,7 @@ impl Transport {
             .map_err(|_| ())
     }
 
-    pub(super) async fn deliver(
+    pub(crate) async fn deliver(
         &self,
         from: &str,
         recipients: &[String],

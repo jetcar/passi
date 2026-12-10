@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("Invalid DoNotSendMail configuration".into()),
     };
     let firebase = passi_backend::firebase_push::FirebaseNotifier::from_environment(production)?;
-    let signup_email = passi_backend::signup_email::SendGridSender::from_environment(production)?;
+    let signup_email = passi_backend::signup_email::SmtpSignupSender::from_environment(production)?;
     let api_base_url = match environment_value("PASSI_API_BASE_URL") {
         Some(value) => Some(passi_backend::firebase_push::validate_api_base(
             &value, production,

@@ -20,7 +20,7 @@ pub struct SessionHttpState {
     pub(crate) timeout: Duration,
     pub(crate) notification_directory: Option<std::path::PathBuf>,
     pub(crate) firebase: Option<Arc<crate::firebase_push::FirebaseNotifier>>,
-    pub(crate) signup_email: Option<Arc<crate::signup_email::SendGridSender>>,
+    pub(crate) signup_email: Option<Arc<crate::signup_email::SmtpSignupSender>>,
     pub(crate) api_base_url: Option<String>,
     pub(crate) transaction_config: Option<tokio_postgres::Config>,
     pub(crate) do_not_send_mail: bool,
@@ -79,8 +79,8 @@ impl SessionHttpState {
         self
     }
 
-    /// Enables the production SendGrid signup delivery path.
-    pub fn with_signup_email(mut self, sender: crate::signup_email::SendGridSender) -> Self {
+    /// Enables the production SMTP signup delivery path.
+    pub fn with_signup_email(mut self, sender: crate::signup_email::SmtpSignupSender) -> Self {
         self.signup_email = Some(Arc::new(sender));
         self
     }

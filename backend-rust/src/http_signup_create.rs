@@ -15,7 +15,7 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 #[derive(Clone)]
 enum Delivery {
     Contract(PathBuf),
-    Production(Arc<crate::signup_email::SendGridSender>),
+    Production(Arc<crate::signup_email::SmtpSignupSender>),
     Disabled,
 }
 

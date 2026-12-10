@@ -1,19 +1,49 @@
 <script setup lang="ts">
-import { RouterLink, RouterView } from 'vue-router'
+import { RouterLink, RouterView, useRoute } from 'vue-router'
 import { computed, ref, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { localeOptions, setLocale } from './i18n'
 
 const API_URL = `/api/UserLoggedIn`
 
+const route = useRoute()
 const isLoggedIn = ref(false)
 const smartHomeAllowed = ref(false)
+const loggingOut = ref(false)
 const webmailUrl = '/mailler'
 const { locale } = useI18n()
 const selectedLocale = computed({
     get: () => locale.value,
     set: value => setLocale(value),
 })
+const loginUrl = computed(() => {
+    const returnUrl = route.fullPath || '/'
+    return `/login?returnUrl=${encodeURIComponent(returnUrl)}`
+})
+
+const logout = async () => {
+    if (loggingOut.value) return
+    loggingOut.value = true
+    try {
+        const ctxResp = await fetch('/api/news/context', { cache: 'no-store', credentials: 'same-origin' })
+        if (ctxResp.ok) {
+            const ctx = await ctxResp.json()
+            if (ctx.csrfToken && ctx.csrfHeaderName) {
+                await fetch('/logout', {
+                    method: 'POST',
+                    credentials: 'same-origin',
+                    headers: { [ctx.csrfHeaderName]: ctx.csrfToken },
+                })
+            }
+        }
+    } catch (error) {
+        console.error('Error logging out:', error)
+    } finally {
+        isLoggedIn.value = false
+        smartHomeAllowed.value = false
+        window.location.assign('/')
+    }
+}
 
 const fetchData = async () => {
     try {
@@ -180,14 +210,14 @@ onMounted(() => {
                                 </select>
                             </li>
                             <li class="nav-item" v-if="!isLoggedIn">
-                                <a class="nav-link btn btn-outline-light btn-sm ms-2" href="/Auth/Login">
+                                <a class="nav-link btn btn-outline-light btn-sm ms-2" :href="loginUrl">
                                     <i class="bi bi-box-arrow-in-right me-1"></i>{{ $t('navigation.login') }}
                                 </a>
                             </li>
                             <li class="nav-item" v-else>
-                                <a class="nav-link btn btn-outline-light btn-sm ms-2" href="/Auth/Logout">
+                                <button type="button" class="nav-link btn btn-outline-light btn-sm ms-2" :disabled="loggingOut" @click="logout">
                                     <i class="bi bi-box-arrow-right me-1"></i>{{ $t('navigation.logout') }}
-                                </a>
+                                </button>
                             </li>
                         </ul>
                     </div>

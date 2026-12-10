@@ -252,7 +252,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div v-if="access === 'login'" class="alert alert-warning" role="alert">
-      Сессия завершена. <a href="/Auth/Login" class="alert-link">Войти в Passi</a>
+      Сессия завершена. <a href="/login?returnUrl=%2Fsmart-home" class="alert-link">Войти в Passi</a>
     </div>
     <div v-else-if="access === 'denied'" class="alert alert-warning" role="alert">У этой учётной записи нет доступа к умному дому.</div>
     <div v-else-if="access === 'loading' && !error" class="py-5 text-center text-secondary" role="status">Проверяем доступ и связь с домом…</div>

@@ -928,6 +928,29 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
         );
         return response;
     }
+    if path.eq_ignore_ascii_case("/auth/login") && state.web_login.is_some() {
+        let mut location = "/login".to_owned();
+        if let Some(query) = request.uri().query() {
+            location.push('?');
+            location.push_str(query);
+        }
+        let mut response = empty(if request.method() == Method::GET {
+            StatusCode::FOUND
+        } else {
+            StatusCode::NOT_FOUND
+        });
+        if request.method() == Method::GET {
+            let value = location
+                .parse()
+                .unwrap_or_else(|_| "/login".parse().unwrap());
+            response.headers_mut().insert(header::LOCATION, value);
+        }
+        response.headers_mut().insert(
+            "X-Correlation-ID",
+            crate::http::correlation_id(request.headers()),
+        );
+        return response;
+    }
     let segments: Vec<_> = path.split('/').collect();
     let login_callback = segments.len() == 4
         && segments[1].eq_ignore_ascii_case("callback")

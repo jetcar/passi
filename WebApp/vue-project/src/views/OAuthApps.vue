@@ -174,7 +174,10 @@
                 <span v-if="discoveryUrl">{{ $t('oauth.discovery') }} <code>{{ discoveryUrl }}</code></span>
             </p>
 
-            <div v-if="error" class="alert alert-danger">{{ error }}</div>
+            <div v-if="error" class="alert alert-danger">
+                {{ error }}
+                <a v-if="error === $t('oauth.loginRequired')" href="/login?returnUrl=%2FOAuthApps" class="alert-link ms-1">{{ $t('navigation.login') }}</a>
+            </div>
 
             <div v-if="issued" class="alert alert-success">
                 <h5 class="alert-heading">{{ $t('oauth.credentialsFor', { name: issued.displayName }) }}</h5>

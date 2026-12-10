@@ -7,7 +7,7 @@ const en = {
   },
   navigation: {
     toggle: 'Toggle navigation', home: 'Home', news: 'News', products: 'Products', allProducts: 'All Products',
-    userInfo: 'User Info', oauthApps: 'My OAuth apps', about: 'About', webmail: 'Webmail', contact: 'Contact',
+    smartHome: 'Smart Home', userInfo: 'User Info', oauthApps: 'My OAuth apps', about: 'About', webmail: 'Webmail', contact: 'Contact',
     privacy: 'Privacy', login: 'Login', logout: 'Logout',
   },
   footer: {
@@ -68,13 +68,29 @@ const en = {
     restrict3: 'Passi will not lease, sell or distribute personal data without permission unless required by law. Promotional material is sent only with your agreement.',
   },
   products: {
-    title: 'Our Products', subtitle: "Secure digital services and practical open-source tools", keyFeatures: 'Key Features:',
+    title: 'Our Products', subtitle: 'Hosted services on passi.cloud and open-source tools on GitHub', keyFeatures: 'Key Features:',
     registerWebsite: 'Register Website', readConcept: 'Read Concept', watchDemoVideo: 'Watch Demo Video', starGithub: 'Star on GitHub',
-    infoTitle: 'Open Source & Transparent', infoText: "Passi products are built with transparency and privacy in mind. Explore our open-source projects on GitHub or use our hosted services for identity and everyday digital tasks.",
-    badges: { personalFinance: "Personal Finance", openSource: 'Open Source', openData: 'Open Data', openResearch: 'Open Research', inDevelopment: 'In Development' },
+    infoTitle: 'Open Source & Transparent', infoText: 'Passi products are built with transparency and privacy in mind. Explore our open-source projects on GitHub or use our hosted services for identity, mail, home automation, and everyday digital tasks.',
+    filters: { all: 'All', services: 'Services', openSource: 'Open Source', research: 'Research & Early Access' },
+    badges: { cloudService: 'Hosted Service', personalFinance: 'Personal Finance', openSource: 'Open Source', openData: 'Open Data', openResearch: 'Open Research', inDevelopment: 'In Development' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'A platform for games on your TV and phones: your own library, automatic rules and helpful guidance. Add games of your own. Planned: an AI agent that prepares a digital draft from component photos and rules.',
+        feature1: 'Play on TV and phones together', feature2: 'Custom game library', feature3: 'Automatic rules & turn guidance', feature4: 'Early-access interest list', feature5: 'Planned AI game digitization',
+        tech: 'Platform: Interactive Web, TV & Mobile', open: 'See the idea & join early access',
+      },
+      smarthome: {
+        title: 'Passi Smart Home', description: 'Remote dashboard and weekly scheduler for local Xiaomi and Zigbee smart-home devices bridged securely to passi.cloud without opening inbound router ports.',
+        feature1: 'Live device state & power control', feature2: 'Weekly on/off schedules by time & day', feature3: 'Per-server device isolation', feature4: 'Lightweight local HTTP bridge agent', feature5: 'Passi OAuth2 access control',
+        tech: 'Built with: Rust, Vue.js, Passi LocalHome', open: 'Open Smart Home',
+      },
+      mail: {
+        title: 'Passi Webmail', description: 'Integrated webmail and mail gateway hosted on passi.cloud with Passi single sign-on, folder management, and OAuth2 token integration.',
+        feature1: 'Inbox, compose & settings UI', feature2: 'Integrated SMTP & IMAP mail server', feature3: 'Passi OAuth2 authentication', feature4: 'Domain DKIM & TLS support', feature5: 'Direct browser access',
+        tech: 'Built with: Rust, Passi Mailer, OAuth2', open: 'Open Webmail',
+      },
       finance: {"title":"Passi Finance","description":"A private expense analyzer that connects your Swedbank accounts, organizes transactions, and shows how monthly spending compares with your budgets.","feature1":"Bank Account Synchronization","feature2":"Monthly Spending Overview","feature3":"Categories & Budgets","feature4":"Split Expense Support","feature5":"Passi Sign-in","tech":"Available in English, Estonian, and Russian","learnMore":"Learn More","open":"Open Finance"},
-      passi: { title: 'Passi Passwordless Auth', description: 'Passwordless OAuth2 authentication powered by certificates and mobile apps. No passwords to remember or steal.', feature1: 'OAuth2 protocol', feature2: 'Certificate-based authentication', feature3: 'Zero-trust security', feature4: 'Mobile app integration', feature5: 'Email verification', tech: 'Built with: ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Passi Passwordless Auth', description: 'Passwordless OAuth2 authentication powered by certificates and mobile apps. No passwords to remember or steal.', feature1: 'OAuth2 protocol', feature2: 'Certificate-based authentication', feature3: 'Zero-trust security', feature4: 'Mobile app integration', feature5: 'Email verification', tech: 'Built with: Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect for Smart-ID, Mobile-ID and ID-card services, providing secure government-grade authentication.', feature1: 'eID card authentication', feature2: 'OpenID Connect protocol', feature3: 'Government-grade security', feature4: 'Multi-platform support', feature5: 'Easy integration', tech: 'Built with: Java, OpenID Connect, SK Solutions APIs' },
       crashes: { title: 'Tallinn Crash Statistics', description: 'Automated collection of police injury-crash data and Waze alerts, published as street and yearly reports.', feature1: 'Official Transpordiamet data (2011–now)', feature2: 'Waze accident alerts', feature3: 'Hourly automated collection', feature4: 'Street and yearly reports', feature5: 'CSV datasets', tech: 'Built with: Python, GitHub Actions, Estonian Open Data' },
       streamdek: { title: 'Streamdek', description: 'A live Stream Deck dashboard for Codex and Claude Code that shows agent status and reopens related sessions.', feature1: 'Codex and Claude Code sessions', feature2: 'Live agent status and latest response', feature3: 'One-touch session reopening', feature4: 'Scheduled task grouping', feature5: 'Windows, macOS and Linux installers', tech: 'Built with: TypeScript, Node.js, Stream Deck SDK' },
@@ -120,7 +136,7 @@ const et = {
   },
   navigation: {
     toggle: 'Ava või sulge menüü', home: 'Avaleht', news: 'Uudised', products: 'Tooted', allProducts: 'Kõik tooted',
-    userInfo: 'Kasutaja andmed', oauthApps: 'Minu OAuthi rakendused', about: 'Minust', webmail: 'Veebipost', contact: 'Kontakt',
+    smartHome: 'Nutikodu', userInfo: 'Kasutaja andmed', oauthApps: 'Minu OAuthi rakendused', about: 'Minust', webmail: 'Veebipost', contact: 'Kontakt',
     privacy: 'Privaatsus', login: 'Logi sisse', logout: 'Logi välja',
   },
   footer: {
@@ -181,13 +197,29 @@ const et = {
     restrict3: 'Passi ei rendi, müü ega jaga isikuandmeid ilma loata, välja arvatud seadusest tuleneval nõudel. Reklaammaterjale saadame ainult sinu nõusolekul.',
   },
   products: {
-    title: 'Meie tooted', subtitle: "Turvalised digiteenused ja praktilised avatud lähtekoodiga tööriistad", keyFeatures: 'Põhiomadused:',
+    title: 'Meie tooted', subtitle: 'Veebiteenused aadressil passi.cloud ja avatud lähtekoodiga tööriistad GitHubis', keyFeatures: 'Põhiomadused:',
     registerWebsite: 'Registreeri veebisait', readConcept: 'Loe kontseptsiooni', watchDemoVideo: 'Vaata demovideot', starGithub: 'Lisa GitHubis täht',
-    infoTitle: 'Avatud ja läbipaistev', infoText: "Passi toodete loomisel on olulised läbipaistvus ja privaatsus. Tutvu meie avatud lähtekoodiga projektidega GitHubis või kasuta meie veebiteenuseid identiteedi haldamiseks ja igapäevasteks digitoiminguteks.",
-    badges: { personalFinance: "Isiklikud rahaasjad", openSource: 'Avatud lähtekood', openData: 'Avaandmed', openResearch: 'Avatud uurimus', inDevelopment: 'Arendamisel' },
+    infoTitle: 'Avatud ja läbipaistev', infoText: 'Passi toodete loomisel on olulised läbipaistvus ja privaatsus. Tutvu meie avatud lähtekoodiga projektidega GitHubis või kasuta meie veebiteenuseid identiteedi, e-posti, nutikodu ja igapäevaste digitoimingute jaoks.',
+    filters: { all: 'Kõik', services: 'Teenused', openSource: 'Avatud lähtekood', research: 'Uurimus ja varajane ligipääs' },
+    badges: { cloudService: 'Veebiteenus', personalFinance: 'Isiklikud rahaasjad', openSource: 'Avatud lähtekood', openData: 'Avaandmed', openResearch: 'Avatud uurimus', inDevelopment: 'Arendamisel' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'Platvorm mängudele teleris ja telefonides: oma mängukogu, automaatsed reeglid ja nutikad vihjed. Lisa oma mänge. Tulekul: tehisaru-agent, mis loob komponentide fotode ja reeglite põhjal digitaalse algversiooni.',
+        feature1: 'Mängi koos teleris ja telefonis', feature2: 'Oma mängude kogu', feature3: 'Automaatsed reeglid ja käigujuhised', feature4: 'Varajase ligipääsu nimekiri', feature5: 'Tehisaru-põhine mängude digiteerimine',
+        tech: 'Platvorm: interaktiivne veeb, teler ja mobiil', open: 'Vaata ideed ja liitu varajase ligipääsuga',
+      },
+      smarthome: {
+        title: 'Passi Nutikodu', description: 'Kaugjuhtimispaneel ja nädalagraafikud kohalikele Xiaomi ja Zigbee nutikodu seadmetele, mis on turvaliselt ühendatud passi.cloudiga ilma ruuteri porte avamata.',
+        feature1: 'Seadmete reaalajas olek ja juhtimine', feature2: 'Nädalased sisse/välja ajagraafikud', feature3: 'Seadmete eraldamine serverite kaupa', feature4: 'Kerge kohalik HTTP-silla agent', feature5: 'Passi OAuth2 ligipääsukontroll',
+        tech: 'Tehnoloogiad: Rust, Vue.js, Passi LocalHome', open: 'Ava nutikodu',
+      },
+      mail: {
+        title: 'Passi Veebipost', description: 'Integreeritud veebipost ja meilivärav domeenil passi.cloud Passi ühekordse sisselogimise, kaustade halduse ja OAuth2-ga.',
+        feature1: 'Postkast, kirjutamine ja seaded', feature2: 'Integreeritud SMTP ja IMAP meiliserver', feature3: 'Passi OAuth2 autentimine', feature4: 'Domeeni DKIM-i ja TLS-i tugi', feature5: 'Otsene ligipääs brauseris',
+        tech: 'Tehnoloogiad: Rust, Passi Mailer, OAuth2', open: 'Ava veebipost',
+      },
       finance: {"title":"Passi Finance","description":"Privaatne kulude analüsaator, mis ühendab sinu Swedbanki kontod, korrastab tehingud ja võrdleb igakuiseid kulusid eelarvetega.","feature1":"Pangakontode sünkroonimine","feature2":"Igakuiste kulude ülevaade","feature3":"Kategooriad ja eelarved","feature4":"Kulude jagamine","feature5":"Passiga sisselogimine","tech":"Saadaval inglise, eesti ja vene keeles","learnMore":"Loe lähemalt","open":"Ava Finance"},
-      passi: { title: 'Passi paroolivaba autentimine', description: 'Sertifikaatidel ja mobiilirakendustel põhinev paroolivaba OAuth2 autentimine. Pole paroole, mida mäletada või varastada.', feature1: 'OAuth2 protokoll', feature2: 'Sertifikaat-autentimine', feature3: 'Nullusalduse turve', feature4: 'Mobiilirakenduse tugi', feature5: 'E-posti kinnitamine', tech: 'Tehnoloogiad: ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Passi paroolivaba autentimine', description: 'Sertifikaatidel ja mobiilirakendustel põhinev paroolivaba OAuth2 autentimine. Pole paroole, mida mäletada või varastada.', feature1: 'OAuth2 protokoll', feature2: 'Sertifikaat-autentimine', feature3: 'Nullusalduse turve', feature4: 'Mobiilirakenduse tugi', feature5: 'E-posti kinnitamine', tech: 'Tehnoloogiad: Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect Smart-ID, Mobiil-ID ja ID-kaardi teenustele, pakkudes tugevat riikliku taseme autentimist.', feature1: 'ID-kaardiga autentimine', feature2: 'OpenID Connecti protokoll', feature3: 'Riikliku taseme turve', feature4: 'Mitme platvormi tugi', feature5: 'Lihtne liidestamine', tech: 'Tehnoloogiad: Java, OpenID Connect, SK Solutions API-d' },
       crashes: { title: 'Tallinna liiklusõnnetuste statistika', description: 'Politsei vigastusõnnetuste ja Waze’i teadete automaatne kogumine tänava- ja aastaaruanneteks.', feature1: 'Transpordiameti ametlikud andmed (2011–praegu)', feature2: 'Waze’i õnnetusteated', feature3: 'Automaatne kogumine iga tund', feature4: 'Tänava- ja aastaaruanded', feature5: 'CSV-andmestikud', tech: 'Tehnoloogiad: Python, GitHub Actions, Eesti avaandmed' },
       streamdek: { title: 'Streamdek', description: 'Stream Decki reaalajapaneel Codexile ja Claude Code’ile, mis näitab agentide olekut ning avab seotud seansid.', feature1: 'Codexi ja Claude Code’i seansid', feature2: 'Agendi olek ja viimane vastus reaalajas', feature3: 'Seansi avamine ühe puudutusega', feature4: 'Ajastatud ülesannete rühmitamine', feature5: 'Windowsi, macOS-i ja Linuxi paigaldajad', tech: 'Tehnoloogiad: TypeScript, Node.js, Stream Deck SDK' },
@@ -233,7 +265,7 @@ const ru = {
   },
   navigation: {
     toggle: 'Открыть или закрыть меню', home: 'Главная', news: 'Новости', products: 'Продукты', allProducts: 'Все продукты',
-    userInfo: 'Данные пользователя', oauthApps: 'Мои приложения OAuth', about: 'Обо мне', webmail: 'Веб-почта', contact: 'Контакты',
+    smartHome: 'Умный дом', userInfo: 'Данные пользователя', oauthApps: 'Мои приложения OAuth', about: 'Обо мне', webmail: 'Веб-почта', contact: 'Контакты',
     privacy: 'Конфиденциальность', login: 'Войти', logout: 'Выйти',
   },
   footer: {
@@ -294,13 +326,29 @@ const ru = {
     restrict3: 'Passi не сдаёт, не продаёт и не передаёт данные без разрешения, кроме случаев, предусмотренных законом. Реклама отправляется только с согласия.',
   },
   products: {
-    title: 'Наши продукты', subtitle: "Безопасные цифровые сервисы и практичные инструменты с открытым кодом", keyFeatures: 'Возможности:',
+    title: 'Наши продукты', subtitle: 'Веб-сервисы на passi.cloud и проекты с открытым кодом на GitHub', keyFeatures: 'Возможности:',
     registerWebsite: 'Зарегистрировать сайт', readConcept: 'Читать концепцию', watchDemoVideo: 'Смотреть демо', starGithub: 'Поставить звезду на GitHub',
-    infoTitle: 'Открытость и прозрачность', infoText: "Продукты Passi создаются с учётом прозрачности и конфиденциальности. Изучайте наши открытые проекты на GitHub или используйте наши веб-сервисы для управления идентификацией и повседневных цифровых задач.",
-    badges: { personalFinance: "Личные финансы", openSource: 'Открытый код', openData: 'Открытые данные', openResearch: 'Открытое исследование', inDevelopment: 'В разработке' },
+    infoTitle: 'Открытость и прозрачность', infoText: 'Продукты Passi создаются с учётом прозрачности и конфиденциальности. Изучайте наши открытые проекты на GitHub или используйте наши веб-сервисы для идентификации, почты, умного дома и повседневных задач.',
+    filters: { all: 'Все', services: 'Сервисы', openSource: 'Открытый код', research: 'Исследования и ранний доступ' },
+    badges: { cloudService: 'Веб-сервис', personalFinance: 'Личные финансы', openSource: 'Открытый код', openData: 'Открытые данные', openResearch: 'Открытое исследование', inDevelopment: 'В разработке' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'Платформа для разных игр на ТВ и телефонах: своя библиотека, автоматические правила и подсказки. Добавляйте собственные игры. В планах — ИИ-агент, который подготовит цифровую версию по фото компонентов и правилам.',
+        feature1: 'Совместная игра на ТВ и телефонах', feature2: 'Своя библиотека игр', feature3: 'Автоматические правила и подсказки', feature4: 'Запись в ранний доступ', feature5: 'План: оцифровка игр с помощью ИИ',
+        tech: 'Платформа: веб, ТВ и мобильные устройства', open: 'Посмотреть идею и записаться',
+      },
+      smarthome: {
+        title: 'Умный дом Passi', description: 'Удалённое управление и недельные расписания для локальных устройств Xiaomi и Zigbee с безопасным мостом на passi.cloud без проброса портов роутера.',
+        feature1: 'Состояние устройств и питание в реальном времени', feature2: 'Недельные расписания включения и выключения', feature3: 'Изоляция устройств по локальным серверам', feature4: 'Лёгкий локальный HTTP-агент', feature5: 'Контроль доступа через Passi OAuth2',
+        tech: 'Технологии: Rust, Vue.js, Passi LocalHome', open: 'Открыть Умный дом',
+      },
+      mail: {
+        title: 'Веб-почта Passi', description: 'Встроенная веб-почта и почтовый шлюз на passi.cloud с единым входом через Passi, папками, поиском и интеграцией по OAuth2.',
+        feature1: 'Входящие, отправка писем и настройки', feature2: 'Собственные SMTP и IMAP сервисы', feature3: 'Авторизация через Passi OAuth2', feature4: 'Поддержка домена, DKIM и TLS', feature5: 'Быстрая работа прямо в браузере',
+        tech: 'Технологии: Rust, Passi Mailer, OAuth2', open: 'Открыть веб-почту',
+      },
       finance: {"title":"Passi Finance","description":"Приватный анализатор расходов: подключайте счета Swedbank, упорядочивайте операции и сравнивайте месячные расходы с бюджетами.","feature1":"Синхронизация банковских счетов","feature2":"Обзор месячных расходов","feature3":"Категории и бюджеты","feature4":"Разделение расходов","feature5":"Вход через Passi","tech":"Доступно на английском, эстонском и русском","learnMore":"Подробнее","open":"Открыть Finance"},
-      passi: { title: 'Беспарольная аутентификация Passi', description: 'Беспарольная аутентификация OAuth2 с сертификатами и мобильными приложениями. Пароли не нужно помнить и невозможно украсть.', feature1: 'Протокол OAuth2', feature2: 'Аутентификация по сертификату', feature3: 'Безопасность с нулевым доверием', feature4: 'Мобильное приложение', feature5: 'Подтверждение почты', tech: 'Технологии: ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Беспарольная аутентификация Passi', description: 'Беспарольная аутентификация OAuth2 с сертификатами и мобильными приложениями. Пароли не нужно помнить и невозможно украсть.', feature1: 'Протокол OAuth2', feature2: 'Аутентификация по сертификату', feature3: 'Безопасность с нулевым доверием', feature4: 'Мобильное приложение', feature5: 'Подтверждение почты', tech: 'Технологии: Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect для Smart-ID, Mobile-ID и ID-карт с надёжной аутентификацией государственного уровня.', feature1: 'Аутентификация по eID-карте', feature2: 'Протокол OpenID Connect', feature3: 'Безопасность государственного уровня', feature4: 'Поддержка разных платформ', feature5: 'Простая интеграция', tech: 'Технологии: Java, OpenID Connect, API SK Solutions' },
       crashes: { title: 'Статистика ДТП Таллинна', description: 'Автоматический сбор данных полиции и оповещений Waze с публикацией отчётов по улицам и годам.', feature1: 'Данные Transpordiamet с 2011 года', feature2: 'Оповещения Waze о ДТП', feature3: 'Ежечасный автоматический сбор', feature4: 'Отчёты по улицам и годам', feature5: 'Наборы CSV', tech: 'Технологии: Python, GitHub Actions, открытые данные Эстонии' },
       streamdek: { title: 'Streamdek', description: 'Панель Stream Deck для Codex и Claude Code, показывающая статус агентов и открывающая связанные сессии.', feature1: 'Сессии Codex и Claude Code', feature2: 'Статус и последний ответ в реальном времени', feature3: 'Открытие сессии одной кнопкой', feature4: 'Группировка задач по расписанию', feature5: 'Установщики для Windows, macOS и Linux', tech: 'Технологии: TypeScript, Node.js, Stream Deck SDK' },
@@ -346,7 +394,7 @@ const de = {
   },
   navigation: {
     toggle: 'Navigation ein- oder ausblenden', home: 'Startseite', news: 'Neuigkeiten', products: 'Produkte', allProducts: 'Alle Produkte',
-    userInfo: 'Benutzerinfo', oauthApps: 'Meine OAuth-Apps', about: 'Über mich', webmail: 'Webmail', contact: 'Kontakt',
+    smartHome: 'Smart Home', userInfo: 'Benutzerinfo', oauthApps: 'Meine OAuth-Apps', about: 'Über mich', webmail: 'Webmail', contact: 'Kontakt',
     privacy: 'Datenschutz', login: 'Anmelden', logout: 'Abmelden',
   },
   footer: {
@@ -407,13 +455,29 @@ const de = {
     restrict3: 'Passi vermietet, verkauft oder verteilt Daten nicht ohne Erlaubnis, außer wenn gesetzlich vorgeschrieben. Werbung wird nur mit Zustimmung versandt.',
   },
   products: {
-    title: 'Unsere Produkte', subtitle: "Sichere digitale Dienste und praktische Open-Source-Werkzeuge", keyFeatures: 'Wichtigste Funktionen:',
+    title: 'Unsere Produkte', subtitle: 'Gehostete Dienste auf passi.cloud und Open-Source-Projekte auf GitHub', keyFeatures: 'Wichtigste Funktionen:',
     registerWebsite: 'Website registrieren', readConcept: 'Konzept lesen', watchDemoVideo: 'Demo-Video ansehen', starGithub: 'Stern auf GitHub',
-    infoTitle: 'Open Source & transparent', infoText: "Passi-Produkte werden mit Blick auf Transparenz und Datenschutz entwickelt. Entdecken Sie unsere Open-Source-Projekte auf GitHub oder nutzen Sie unsere Webdienste für Identität und digitale Alltagsaufgaben.",
-    badges: { personalFinance: "Persönliche Finanzen", openSource: 'Open Source', openData: 'Offene Daten', openResearch: 'Offene Forschung', inDevelopment: 'In Entwicklung' },
+    infoTitle: 'Open Source & transparent', infoText: 'Passi-Produkte werden mit Blick auf Transparenz und Datenschutz entwickelt. Entdecken Sie unsere Open-Source-Projekte auf GitHub oder nutzen Sie unsere Webdienste für Identität, E-Mail, Smart Home und digitale Alltagsaufgaben.',
+    filters: { all: 'Alle', services: 'Dienste', openSource: 'Open Source', research: 'Forschung & Vorschau' },
+    badges: { cloudService: 'Webdienst', personalFinance: 'Persönliche Finanzen', openSource: 'Open Source', openData: 'Offene Daten', openResearch: 'Offene Forschung', inDevelopment: 'In Entwicklung' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'Eine Plattform für Spiele auf Fernseher und Smartphones: eigene Bibliothek, automatische Regeln und hilfreiche Hinweise. Fügen Sie eigene Spiele hinzu. Geplant: ein KI-Agent, der aus Fotos und Regeln einen digitalen Entwurf erstellt.',
+        feature1: 'Gemeinsam auf TV und Handy spielen', feature2: 'Eigene Spielebibliothek', feature3: 'Automatische Regeln und Hinweise', feature4: 'Vormerkung für den Frühzugang', feature5: 'Geplante KI-Digitalisierung von Spielen',
+        tech: 'Plattform: Interaktives Web, TV & Mobil', open: 'Idee ansehen & vormerken',
+      },
+      smarthome: {
+        title: 'Passi Smart Home', description: 'Fernsteuerung und Wochenpläne für lokale Xiaomi- und Zigbee-Geräte, sicher mit passi.cloud verbunden ohne offene Router-Ports.',
+        feature1: 'Live-Status und Schaltsteuerung', feature2: 'Wöchentliche Ein-/Aus-Zeitpläne', feature3: 'Gerätetrennung pro lokalem Server', feature4: 'Leichtgewichtiger lokaler HTTP-Agent', feature5: 'Zugriffsschutz über Passi OAuth2',
+        tech: 'Erstellt mit: Rust, Vue.js, Passi LocalHome', open: 'Smart Home öffnen',
+      },
+      mail: {
+        title: 'Passi Webmail', description: 'Integriertes Webmail und Mail-Gateway auf passi.cloud mit Passi-Single-Sign-On, Ordnerverwaltung und OAuth2.',
+        feature1: 'Posteingang, Verfassen & Einstellungen', feature2: 'Integrierter SMTP- & IMAP-Mailserver', feature3: 'Passi-OAuth2-Anmeldung', feature4: 'Domain-, DKIM- & TLS-Unterstützung', feature5: 'Direkter Zugriff im Browser',
+        tech: 'Erstellt mit: Rust, Passi Mailer, OAuth2', open: 'Webmail öffnen',
+      },
       finance: {"title":"Passi Finance","description":"Eine private Ausgabenanalyse, die Ihre Swedbank-Konten verbindet, Transaktionen ordnet und monatliche Ausgaben mit Ihren Budgets vergleicht.","feature1":"Synchronisierung von Bankkonten","feature2":"Monatliche Ausgabenübersicht","feature3":"Kategorien und Budgets","feature4":"Ausgaben aufteilen","feature5":"Anmeldung mit Passi","tech":"Verfügbar auf Englisch, Estnisch und Russisch","learnMore":"Mehr erfahren","open":"Finance öffnen"},
-      passi: { title: 'Passi Passwortlose Authentifizierung', description: 'Passwortlose OAuth2-Authentifizierung mit Zertifikaten und mobilen Apps. Keine Passwörter zum Merken oder Stehlen.', feature1: 'OAuth2-Protokoll', feature2: 'Zertifikatsauthentifizierung', feature3: 'Zero-Trust-Sicherheit', feature4: 'Mobile-App-Integration', feature5: 'E-Mail-Bestätigung', tech: 'Erstellt mit: ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Passi Passwortlose Authentifizierung', description: 'Passwortlose OAuth2-Authentifizierung mit Zertifikaten und mobilen Apps. Keine Passwörter zum Merken oder Stehlen.', feature1: 'OAuth2-Protokoll', feature2: 'Zertifikatsauthentifizierung', feature3: 'Zero-Trust-Sicherheit', feature4: 'Mobile-App-Integration', feature5: 'E-Mail-Bestätigung', tech: 'Erstellt mit: Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect für Smart-ID, Mobile-ID und ID-Karten mit sicherer Authentifizierung auf Behördenniveau.', feature1: 'eID-Karten-Authentifizierung', feature2: 'OpenID-Connect-Protokoll', feature3: 'Sicherheit auf Behördenniveau', feature4: 'Plattformübergreifend', feature5: 'Einfache Integration', tech: 'Erstellt mit: Java, OpenID Connect, SK Solutions APIs' },
       crashes: { title: 'Tallinner Unfallstatistik', description: 'Automatische Sammlung von Polizei- und Waze-Daten mit Berichten nach Straße und Jahr.', feature1: 'Offizielle Transpordiamet-Daten seit 2011', feature2: 'Waze-Unfallmeldungen', feature3: 'Stündliche automatische Sammlung', feature4: 'Straßen- und Jahresberichte', feature5: 'CSV-Datensätze', tech: 'Erstellt mit: Python, GitHub Actions, estnische offene Daten' },
       streamdek: { title: 'Streamdek', description: 'Live-Stream-Deck-Dashboard für Codex und Claude Code mit Agentenstatus und direktem Öffnen zugehöriger Sitzungen.', feature1: 'Codex- und Claude-Code-Sitzungen', feature2: 'Live-Status und letzte Antwort', feature3: 'Sitzung mit einem Tastendruck öffnen', feature4: 'Gruppierung geplanter Aufgaben', feature5: 'Installer für Windows, macOS und Linux', tech: 'Erstellt mit: TypeScript, Node.js, Stream Deck SDK' },
@@ -459,7 +523,7 @@ const fr = {
   },
   navigation: {
     toggle: 'Afficher ou masquer la navigation', home: 'Accueil', news: 'Actualités', products: 'Produits', allProducts: 'Tous les produits',
-    userInfo: 'Informations utilisateur', oauthApps: 'Mes applications OAuth', about: 'À propos', webmail: 'Webmail', contact: 'Contact',
+    smartHome: 'Maison connectée', userInfo: 'Informations utilisateur', oauthApps: 'Mes applications OAuth', about: 'À propos', webmail: 'Webmail', contact: 'Contact',
     privacy: 'Confidentialité', login: 'Connexion', logout: 'Déconnexion',
   },
   footer: {
@@ -520,13 +584,29 @@ const fr = {
     restrict3: 'Passi ne loue, vend ou distribue aucune donnée sans autorisation, sauf obligation légale. Les promotions ne sont envoyées qu’avec votre accord.',
   },
   products: {
-    title: 'Nos produits', subtitle: "Services numériques sécurisés et outils open source pratiques", keyFeatures: 'Fonctionnalités principales :',
+    title: 'Nos produits', subtitle: 'Services hébergés sur passi.cloud et outils open source sur GitHub', keyFeatures: 'Fonctionnalités principales :',
     registerWebsite: 'Enregistrer un site', readConcept: 'Lire le concept', watchDemoVideo: 'Voir la vidéo', starGithub: 'Ajouter une étoile sur GitHub',
-    infoTitle: 'Open source et transparent', infoText: "Les produits Passi sont conçus dans un souci de transparence et de confidentialité. Découvrez nos projets open source sur GitHub ou utilisez nos services hébergés pour l’identité et les tâches numériques du quotidien.",
-    badges: { personalFinance: "Finances personnelles", openSource: 'Open source', openData: 'Données ouvertes', openResearch: 'Recherche ouverte', inDevelopment: 'En développement' },
+    infoTitle: 'Open source et transparent', infoText: 'Les produits Passi sont conçus dans un souci de transparence et de confidentialité. Découvrez nos projets open source sur GitHub ou utilisez nos services hébergés pour l’identité, la messagerie, la maison connectée et les tâches du quotidien.',
+    filters: { all: 'Tous', services: 'Services', openSource: 'Open source', research: 'Recherche et accès anticipé' },
+    badges: { cloudService: 'Service hébergé', personalFinance: 'Finances personnelles', openSource: 'Open source', openData: 'Données ouvertes', openResearch: 'Recherche ouverte', inDevelopment: 'En développement' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'Une plateforme pour vos jeux sur TV et téléphones : bibliothèque personnelle, règles automatiques et conseils utiles. Ajoutez vos propres jeux. Prévu : un agent IA pour préparer une version numérique à partir de photos et des règles.',
+        feature1: 'Jouer ensemble sur TV et mobile', feature2: 'Bibliothèque personnelle de jeux', feature3: 'Règles et aides automatiques', feature4: 'Liste d’accès anticipé', feature5: 'Numérisation de jeux par IA prévue',
+        tech: 'Plateforme : Web interactif, TV et mobile', open: 'Découvrir l’idée et s’inscrire',
+      },
+      smarthome: {
+        title: 'Passi Maison connectée', description: 'Tableau de bord à distance et plannings hebdomadaires pour les appareils locaux Xiaomi et Zigbee reliés de façon sécurisée à passi.cloud sans ouvrir de ports.',
+        feature1: 'État en direct et contrôle d’alimentation', feature2: 'Plannings hebdomadaires marche/arrêt', feature3: 'Isolation des appareils par serveur local', feature4: 'Agent local HTTP léger', feature5: 'Contrôle d’accès Passi OAuth2',
+        tech: 'Créé avec : Rust, Vue.js, Passi LocalHome', open: 'Ouvrir Maison connectée',
+      },
+      mail: {
+        title: 'Passi Webmail', description: 'Webmail et passerelle de messagerie intégrés sur passi.cloud avec connexion unique Passi, gestion des dossiers et OAuth2.',
+        feature1: 'Boîte de réception, rédaction et paramètres', feature2: 'Serveurs SMTP et IMAP intégrés', feature3: 'Authentification Passi OAuth2', feature4: 'Prise en charge domaine, DKIM et TLS', feature5: 'Accès direct depuis le navigateur',
+        tech: 'Créé avec : Rust, Passi Mailer, OAuth2', open: 'Ouvrir Webmail',
+      },
       finance: {"title":"Passi Finance","description":"Un outil privé d’analyse des dépenses qui connecte vos comptes Swedbank, organise les transactions et compare vos dépenses mensuelles à vos budgets.","feature1":"Synchronisation des comptes bancaires","feature2":"Aperçu des dépenses mensuelles","feature3":"Catégories et budgets","feature4":"Répartition des dépenses","feature5":"Connexion avec Passi","tech":"Disponible en anglais, estonien et russe","learnMore":"En savoir plus","open":"Ouvrir Finance"},
-      passi: { title: 'Authentification sans mot de passe Passi', description: 'Authentification OAuth2 sans mot de passe par certificats et applications mobiles. Aucun mot de passe à retenir ou voler.', feature1: 'Protocole OAuth2', feature2: 'Authentification par certificat', feature3: 'Sécurité zéro confiance', feature4: 'Intégration mobile', feature5: 'Vérification de l’e-mail', tech: 'Créé avec : ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Authentification sans mot de passe Passi', description: 'Authentification OAuth2 sans mot de passe par certificats et applications mobiles. Aucun mot de passe à retenir ou voler.', feature1: 'Protocole OAuth2', feature2: 'Authentification par certificat', feature3: 'Sécurité zéro confiance', feature4: 'Intégration mobile', feature5: 'Vérification de l’e-mail', tech: 'Créé avec : Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect pour Smart-ID, Mobile-ID et cartes d’identité, avec une authentification sécurisée de niveau gouvernemental.', feature1: 'Authentification par carte eID', feature2: 'Protocole OpenID Connect', feature3: 'Sécurité de niveau gouvernemental', feature4: 'Prise en charge multiplateforme', feature5: 'Intégration facile', tech: 'Créé avec : Java, OpenID Connect, API SK Solutions' },
       crashes: { title: 'Statistiques des accidents de Tallinn', description: 'Collecte automatisée des données de police et alertes Waze, publiées en rapports par rue et par année.', feature1: 'Données officielles depuis 2011', feature2: 'Alertes d’accident Waze', feature3: 'Collecte automatique horaire', feature4: 'Rapports par rue et année', feature5: 'Jeux de données CSV', tech: 'Créé avec : Python, GitHub Actions, données ouvertes estoniennes' },
       streamdek: { title: 'Streamdek', description: 'Tableau de bord Stream Deck en direct pour Codex et Claude Code, affichant l’état des agents et rouvrant les sessions.', feature1: 'Sessions Codex et Claude Code', feature2: 'État et dernière réponse en direct', feature3: 'Réouverture en une touche', feature4: 'Regroupement des tâches planifiées', feature5: 'Installateurs Windows, macOS et Linux', tech: 'Créé avec : TypeScript, Node.js, Stream Deck SDK' },
@@ -572,7 +652,7 @@ const es = {
   },
   navigation: {
     toggle: 'Mostrar u ocultar navegación', home: 'Inicio', news: 'Noticias', products: 'Productos', allProducts: 'Todos los productos',
-    userInfo: 'Información del usuario', oauthApps: 'Mis aplicaciones OAuth', about: 'Acerca de', webmail: 'Webmail', contact: 'Contacto',
+    smartHome: 'Hogar inteligente', userInfo: 'Información del usuario', oauthApps: 'Mis aplicaciones OAuth', about: 'Acerca de', webmail: 'Webmail', contact: 'Contacto',
     privacy: 'Privacidad', login: 'Iniciar sesión', logout: 'Cerrar sesión',
   },
   footer: {
@@ -633,13 +713,29 @@ const es = {
     restrict3: 'Passi no alquila, vende ni distribuye datos sin permiso salvo obligación legal. Solo enviamos promociones con tu consentimiento.',
   },
   products: {
-    title: 'Nuestros productos', subtitle: "Servicios digitales seguros y herramientas prácticas de código abierto", keyFeatures: 'Funciones principales:',
+    title: 'Nuestros productos', subtitle: 'Servicios alojados en passi.cloud y herramientas de código abierto en GitHub', keyFeatures: 'Funciones principales:',
     registerWebsite: 'Registrar sitio web', readConcept: 'Leer concepto', watchDemoVideo: 'Ver vídeo de demostración', starGithub: 'Dar una estrella en GitHub',
-    infoTitle: 'Código abierto y transparente', infoText: "Los productos Passi se crean pensando en la transparencia y la privacidad. Explora nuestros proyectos de código abierto en GitHub o utiliza nuestros servicios alojados para la identidad y las tareas digitales cotidianas.",
-    badges: { personalFinance: "Finanzas personales", openSource: 'Código abierto', openData: 'Datos abiertos', openResearch: 'Investigación abierta', inDevelopment: 'En desarrollo' },
+    infoTitle: 'Código abierto y transparente', infoText: 'Los productos Passi se crean pensando en la transparencia y la privacidad. Explora nuestros proyectos de código abierto en GitHub o utiliza nuestros servicios alojados para la identidad, correo, hogar inteligente y las tareas cotidianas.',
+    filters: { all: 'Todos', services: 'Servicios', openSource: 'Código abierto', research: 'Investigación y acceso anticipado' },
+    badges: { cloudService: 'Servicio alojado', personalFinance: 'Finanzas personales', openSource: 'Código abierto', openData: 'Datos abiertos', openResearch: 'Investigación abierta', inDevelopment: 'En desarrollo' },
     items: {
+      table: {
+        title: 'Passi Table', description: 'Una plataforma para juegos en TV y teléfonos: biblioteca propia, reglas automáticas y ayuda paso a paso. Añade tus propios juegos. Previsto: un agente de IA que prepare una versión digital a partir de fotos y reglas.',
+        feature1: 'Juega en TV y teléfonos juntos', feature2: 'Biblioteca personal de juegos', feature3: 'Reglas y guías automáticas', feature4: 'Lista de acceso anticipado', feature5: 'Digitalización de juegos con IA prevista',
+        tech: 'Plataforma: Web interactiva, TV y móvil', open: 'Ver la idea y apuntarse',
+      },
+      smarthome: {
+        title: 'Passi Hogar inteligente', description: 'Panel remoto y programación semanal para dispositivos locales Xiaomi y Zigbee conectados de forma segura a passi.cloud sin abrir puertos del router.',
+        feature1: 'Estado en vivo y control de energía', feature2: 'Horarios semanales de encendido y apagado', feature3: 'Aislamiento por servidor local', feature4: 'Agente HTTP local ligero', feature5: 'Control de acceso con Passi OAuth2',
+        tech: 'Creado con: Rust, Vue.js, Passi LocalHome', open: 'Abrir Hogar inteligente',
+      },
+      mail: {
+        title: 'Passi Webmail', description: 'Correo web y pasarela de correo integrados en passi.cloud con inicio de sesión único de Passi, carpetas y OAuth2.',
+        feature1: 'Bandeja de entrada, redacción y ajustes', feature2: 'Servidor SMTP e IMAP integrado', feature3: 'Autenticación Passi OAuth2', feature4: 'Soporte de dominio, DKIM y TLS', feature5: 'Acceso directo desde el navegador',
+        tech: 'Creado con: Rust, Passi Mailer, OAuth2', open: 'Abrir Webmail',
+      },
       finance: {"title":"Passi Finance","description":"Un analizador privado de gastos que conecta tus cuentas Swedbank, organiza las transacciones y compara los gastos mensuales con tus presupuestos.","feature1":"Sincronización de cuentas bancarias","feature2":"Resumen de gastos mensuales","feature3":"Categorías y presupuestos","feature4":"División de gastos","feature5":"Inicio de sesión con Passi","tech":"Disponible en inglés, estonio y ruso","learnMore":"Más información","open":"Abrir Finance"},
-      passi: { title: 'Autenticación sin contraseña Passi', description: 'Autenticación OAuth2 sin contraseña mediante certificados y aplicaciones móviles. No hay contraseñas que recordar o robar.', feature1: 'Protocolo OAuth2', feature2: 'Autenticación por certificado', feature3: 'Seguridad de confianza cero', feature4: 'Integración con aplicación móvil', feature5: 'Verificación del correo', tech: 'Creado con: ASP.NET Core, Vue.js, OAuth2' },
+      passi: { title: 'Autenticación sin contraseña Passi', description: 'Autenticación OAuth2 sin contraseña mediante certificados y aplicaciones móviles. No hay contraseñas que recordar o robar.', feature1: 'Protocolo OAuth2', feature2: 'Autenticación por certificado', feature3: 'Seguridad de confianza cero', feature4: 'Integración con aplicación móvil', feature5: 'Verificación del correo', tech: 'Creado con: Rust, Vue.js, OAuth2' },
       eid: { title: 'eID OpenID Connect', description: 'OpenID Connect para Smart-ID, Mobile-ID y tarjetas de identidad con autenticación segura de nivel gubernamental.', feature1: 'Autenticación con tarjeta eID', feature2: 'Protocolo OpenID Connect', feature3: 'Seguridad de nivel gubernamental', feature4: 'Soporte multiplataforma', feature5: 'Integración sencilla', tech: 'Creado con: Java, OpenID Connect, API de SK Solutions' },
       crashes: { title: 'Estadísticas de accidentes de Tallin', description: 'Recopilación automática de datos policiales y alertas Waze, publicados en informes por calle y año.', feature1: 'Datos oficiales desde 2011', feature2: 'Alertas de accidentes de Waze', feature3: 'Recopilación automática cada hora', feature4: 'Informes por calle y año', feature5: 'Conjuntos de datos CSV', tech: 'Creado con: Python, GitHub Actions, datos abiertos de Estonia' },
       streamdek: { title: 'Streamdek', description: 'Panel en vivo de Stream Deck para Codex y Claude Code que muestra el estado de los agentes y reabre sesiones.', feature1: 'Sesiones de Codex y Claude Code', feature2: 'Estado y última respuesta en vivo', feature3: 'Reapertura con un toque', feature4: 'Agrupación de tareas programadas', feature5: 'Instaladores para Windows, macOS y Linux', tech: 'Creado con: TypeScript, Node.js, Stream Deck SDK' },

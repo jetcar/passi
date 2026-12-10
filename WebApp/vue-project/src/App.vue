@@ -61,10 +61,12 @@ onMounted(() => {
                                     <i class="bi bi-megaphone me-1"></i>{{ $t('navigation.news') }}
                                 </router-link>
                             </li>
-                            <li class="nav-item dropdown">
-                                <a class="nav-link dropdown-toggle" href="#" role="button" 
-                                   data-bs-toggle="dropdown" aria-expanded="false">
+                            <li class="nav-item dropdown d-flex align-items-center">
+                                <router-link to="/products" class="nav-link pe-1" active-class="active">
                                     <i class="bi bi-box-seam me-1"></i>{{ $t('navigation.products') }}
+                                </router-link>
+                                <a class="nav-link dropdown-toggle dropdown-toggle-split ps-1" href="#" role="button" 
+                                   data-bs-toggle="dropdown" aria-expanded="false" :aria-label="$t('navigation.allProducts')">
                                 </a>
                                 <ul class="dropdown-menu">
                                     <li>
@@ -74,8 +76,28 @@ onMounted(() => {
                                     </li>
                                     <li><hr class="dropdown-divider"></li>
                                     <li>
-                                        <a href="/Home/RegisterApp" class="dropdown-item">
+                                        <router-link to="/OAuthApps" class="dropdown-item">
                                             <i class="bi bi-fingerprint me-2"></i>{{ $t('products.items.passi.title') }}
+                                        </router-link>
+                                    </li>
+                                    <li>
+                                        <router-link to="/products/finance" class="dropdown-item">
+                                            <i class="bi bi-wallet2 me-2"></i>Passi Finance
+                                        </router-link>
+                                    </li>
+                                    <li>
+                                        <router-link to="/smart-home" class="dropdown-item">
+                                            <i class="bi bi-house-heart me-2"></i>{{ $t('navigation.smartHome') }}
+                                        </router-link>
+                                    </li>
+                                    <li>
+                                        <a :href="webmailUrl" class="dropdown-item" target="_blank" rel="noopener noreferrer">
+                                            <i class="bi bi-envelope-at me-2"></i>{{ $t('navigation.webmail') }}
+                                        </a>
+                                    </li>
+                                    <li>
+                                        <a href="/board-games/" class="dropdown-item">
+                                            <i class="bi bi-dice-5 me-2"></i>Passi Table
                                         </a>
                                     </li>
                                     <li>
@@ -89,6 +111,11 @@ onMounted(() => {
                                         </a>
                                     </li>
                                     <li>
+                                        <a href="https://github.com/jetcar/streamdek" target="_blank" class="dropdown-item">
+                                            <i class="bi bi-grid-3x3-gap me-2"></i>{{ $t('products.items.streamdek.title') }}
+                                        </a>
+                                    </li>
+                                    <li>
                                         <a href="https://github.com/jetcar/deksirip" target="_blank" class="dropdown-item">
                                             <i class="bi bi-diagram-3 me-2"></i>{{ $t('products.items.economy.title') }}
                                         </a>
@@ -96,16 +123,6 @@ onMounted(() => {
                                     <li>
                                         <a href="https://github.com/jetcar/charp2p" target="_blank" class="dropdown-item">
                                             <i class="bi bi-chat-dots me-2"></i>CharP2P
-                                        </a>
-                                    </li>
-                                    <li>
-                                        <router-link to="/products/finance" class="dropdown-item">
-                                            <i class="bi bi-wallet2 me-2"></i>Passi Finance
-                                        </router-link>
-                                    </li>
-                                    <li>
-                                        <a href="/board-games/" class="dropdown-item">
-                                            <i class="bi bi-dice-5 me-2"></i>Passi Table
                                         </a>
                                     </li>
                                 </ul>
@@ -117,7 +134,7 @@ onMounted(() => {
                             </li>
                             <li class="nav-item" v-if="isLoggedIn && smartHomeAllowed">
                                 <router-link to="/smart-home" class="nav-link">
-                                    <i class="bi bi-house-heart me-1" aria-hidden="true"></i>Умный дом
+                                    <i class="bi bi-house-heart me-1" aria-hidden="true"></i>{{ $t('navigation.smartHome') }}
                                 </router-link>
                             </li>
                             <li class="nav-item" v-if="isLoggedIn">
@@ -203,12 +220,16 @@ onMounted(() => {
                         <h6 class="mb-3 text-white">{{ $t('footer.products') }}</h6>
                         <ul class="list-unstyled">
                             <li class="mb-2"><router-link to="/products" class="text-light text-decoration-none hover-link">{{ $t('navigation.allProducts') }}</router-link></li>
-                            <li class="mb-2"><a href="/Home/RegisterApp" class="text-light text-decoration-none hover-link">{{ $t('products.items.passi.title') }}</a></li>
+                            <li class="mb-2"><router-link to="/OAuthApps" class="text-light text-decoration-none hover-link">{{ $t('products.items.passi.title') }}</router-link></li>
+                            <li class="mb-2"><router-link to="/products/finance" class="text-light text-decoration-none hover-link">Passi Finance</router-link></li>
+                            <li class="mb-2"><router-link to="/smart-home" class="text-light text-decoration-none hover-link">{{ $t('navigation.smartHome') }}</router-link></li>
+                            <li class="mb-2"><a :href="webmailUrl" target="_blank" rel="noopener noreferrer" class="text-light text-decoration-none hover-link">{{ $t('navigation.webmail') }}</a></li>
+                            <li class="mb-2"><a href="/board-games/" class="text-light text-decoration-none hover-link">Passi Table</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/eid-openidc" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.eid.title') }}</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/tallinn-crashes" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.crashes.title') }}</a></li>
+                            <li class="mb-2"><a href="https://github.com/jetcar/streamdek" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.streamdek.title') }}</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/deksirip" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.economy.title') }}</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/charp2p" target="_blank" class="text-light text-decoration-none hover-link">CharP2P</a></li>
-                            <li class="mb-2"><router-link to="/products/finance" class="text-light text-decoration-none hover-link">Passi Finance</router-link></li>
                         </ul>
                     </div>
                     <div class="col-md-3 mb-4">
@@ -217,7 +238,7 @@ onMounted(() => {
                             <li class="mb-2"><a href="https://github.com/jetcar/passi" target="_blank" class="text-light text-decoration-none hover-link">GitHub - Passi</a></li>
                             <li class="mb-2"><a href="https://www.youtube.com/watch?v=Koe_8YcmYkU" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('footer.demoVideo') }}</a></li>
                             <li class="mb-2"><router-link to="/news" class="text-light text-decoration-none hover-link">{{ $t('navigation.news') }}</router-link></li>
-                            <li class="mb-2"><a href="/Home/RegisterApp" class="text-light text-decoration-none hover-link">{{ $t('footer.registerSite') }}</a></li>
+                            <li class="mb-2"><router-link to="/OAuthApps" class="text-light text-decoration-none hover-link">{{ $t('footer.registerSite') }}</router-link></li>
                             <li class="mb-2"><router-link to="/Contacts" class="text-light text-decoration-none hover-link">{{ $t('navigation.contact') }}</router-link></li>
                             <li class="mb-2"><router-link to="/PrivacyPolicy" class="text-light text-decoration-none hover-link">{{ $t('navigation.privacy') }}</router-link></li>
                         </ul>

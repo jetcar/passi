@@ -273,18 +273,20 @@ async fn run_request_with_context(
         ERRORS.fetch_add(1, Ordering::Relaxed);
     }
     let level = if status >= 500 { "error" } else { "info" };
-    emit_event(
-        level,
-        "request",
-        json!({
-            "method": method.as_str(),
-            "path": path,
-            "status": status,
-            "latency_ms": latency,
-            "correlation_id": correlation,
-        }),
-        Some(&ctx),
-    );
+    if !should_suppress_request_log(&path, status, latency) {
+        emit_event(
+            level,
+            "request",
+            json!({
+                "method": method.as_str(),
+                "path": path,
+                "status": status,
+                "latency_ms": latency,
+                "correlation_id": correlation,
+            }),
+            Some(&ctx),
+        );
+    }
     if ctx.sampled
         && let Some(exporter) = &ctx.exporter
     {
@@ -306,6 +308,15 @@ async fn run_request_with_context(
         });
     }
     response
+}
+
+fn should_suppress_request_log(path: &str, status: u16, latency_ms: u64) -> bool {
+    if status >= 400 || latency_ms >= 500 {
+        return false;
+    }
+    crate::cloud_trace::is_health_or_status_path(path)
+        || crate::cloud_trace::is_routine_poll_path(path)
+        || crate::cloud_trace::is_static_asset_path(path)
 }
 
 fn grpc_status_for_http(status: u16) -> i32 {
@@ -680,5 +691,53 @@ mod tests {
             .unwrap();
         assert_eq!(res.status(), StatusCode::OK);
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    #[test]
+    fn suppresses_only_fast_healthy_probes_polls_and_static_assets() {
+        assert!(should_suppress_request_log("/health", 200, 0));
+        assert!(should_suppress_request_log("/passiapi/api/status", 200, 1));
+        assert!(should_suppress_request_log(
+            "/passiapi/api/smarthome/agent/exchange",
+            200,
+            4
+        ));
+        assert!(should_suppress_request_log(
+            "/passiapi/api/smarthome/agent/exchange-schedule",
+            200,
+            5
+        ));
+        assert!(should_suppress_request_log(
+            "/assets/ProductsView-abc.js",
+            200,
+            1
+        ));
+
+        // Never suppress errors, slow requests, pages, or non-polling endpoints.
+        assert!(!should_suppress_request_log("/health", 503, 0));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/smarthome/agent/exchange",
+            500,
+            3
+        ));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/smarthome/agent/exchange",
+            200,
+            600
+        ));
+        assert!(!should_suppress_request_log("/jquery.js", 404, 0));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/smarthome/agent/connect",
+            200,
+            5
+        ));
+        assert!(!should_suppress_request_log("/", 200, 1));
+        assert!(!should_suppress_request_log("/products", 200, 1));
+        assert!(!should_suppress_request_log("/login", 302, 5));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/auth/start",
+            200,
+            4
+        ));
     }
 }

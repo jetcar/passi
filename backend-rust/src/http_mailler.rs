@@ -39,7 +39,7 @@ mod imap;
 #[path = "mailler_inbound.rs"]
 mod inbound;
 #[path = "mailler_smtp.rs"]
-mod smtp;
+pub(crate) mod smtp;
 
 pub struct MaillerState {
     database: DbPool,

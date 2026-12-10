@@ -1,5 +1,5 @@
 //! Admin reads and request-cookie logout under an isolated synthetic capability.
-use crate::admin_cookie::{AdminCookieKeys, CookieTicket, RenewedCookie};
+use crate::admin_cookie::{AdminCookieKeys, CookieTicket, KeyRing, RenewedCookie};
 use axum::{
     Router,
     body::Body,
@@ -12,12 +12,12 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::Mutex;
 
 pub struct AdminState {
     database: tokio_postgres::Client,
     key_database: tokio_postgres::Client,
-    keys: RwLock<Arc<AdminCookieKeys>>,
+    keys: Arc<KeyRing>,
     refresh_gate: Mutex<()>,
     auto_refresh_until: DateTime<Utc>,
 }
@@ -140,7 +140,7 @@ impl AdminState {
             let _ = connection.await;
         });
         // Key discovery must progress independently of a blocked endpoint query.
-        let (key_database, key_connection) =
+        let (mut key_database, key_connection) =
             tokio_postgres::connect(&config.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| match mode {
@@ -150,12 +150,29 @@ impl AdminState {
         tokio::spawn(async move {
             let _ = key_connection.await;
         });
+        if mode == Mode::Production
+            && crate::admin_cookie::ensure_active_key(&mut key_database, Utc::now()).await?
+        {
+            crate::observability::event(
+                "dataprotection_key_rotated",
+                serde_json::json!({"scope": "admin_startup"}),
+            );
+        }
         let auto_refresh_until = Utc::now() + chrono::Duration::minutes(2);
-        let keys = Self::load_keys(&key_database).await?;
+        let keys = KeyRing::new(Self::load_keys(&key_database).await?);
+        if mode == Mode::Production {
+            const KEYS_QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
+            crate::admin_cookie::spawn_refresh_with_rotation(
+                config.postgres_url.clone(),
+                KEYS_QUERY,
+                Arc::clone(&keys),
+                true,
+            );
+        }
         Ok(Some(Self {
             database,
             key_database,
-            keys: RwLock::new(Arc::new(keys)),
+            keys,
             refresh_gate: Mutex::new(()),
             auto_refresh_until,
         }))
@@ -179,22 +196,22 @@ impl AdminState {
 
     async fn keys_for_cookie(&self, cookie: &str) -> Option<Arc<AdminCookieKeys>> {
         let id = AdminCookieKeys::envelope_key_id(cookie)?;
-        let keys = Arc::clone(&*self.keys.read().await);
+        let keys = self.keys.current();
         if keys.contains_key(id) || Utc::now() >= self.auto_refresh_until {
             return Some(keys);
         }
         // Known-key requests can keep using the cached snapshot while a reload
         // runs. Racing requests discovering the same new key share its result.
         let _refresh = self.refresh_gate.lock().await;
-        let keys = Arc::clone(&*self.keys.read().await);
+        let keys = self.keys.current();
         if keys.contains_key(id) {
             return Some(keys);
         }
         // Failed refresh is an authentication failure for this request, without
         // losing the last complete keyring or extending the startup window.
-        let refreshed = Arc::new(Self::load_keys(&self.key_database).await.ok()?);
-        *self.keys.write().await = Arc::clone(&refreshed);
-        Some(refreshed)
+        let refreshed = Self::load_keys(&self.key_database).await.ok()?;
+        self.keys.replace(refreshed);
+        Some(self.keys.current())
     }
 }
 
@@ -257,7 +274,7 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
         // RequestRefresh captures timestamps during authentication; FinishResponse
         // protects with the current ring, even if the original key was revoked
         // while the already-authenticated endpoint was running.
-        let current_keys = Arc::clone(&*state.keys.read().await);
+        let current_keys = state.keys.current();
         response = match current_keys.protect_renewal(renewal, Utc::now()) {
             Ok(cookie) => apply_renewal(response, cookie),
             Err(message) => failure(message),

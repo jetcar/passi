@@ -106,6 +106,27 @@ impl NewsContext {
         config: Config,
         database: &tokio_postgres::Client,
     ) -> Result<Self, &'static str> {
+        Self::load_with_rotation(config, database, false).await
+    }
+
+    pub(crate) async fn load_production(
+        config: Config,
+        database: &mut tokio_postgres::Client,
+    ) -> Result<Self, &'static str> {
+        if crate::admin_cookie::ensure_active_key(database, Utc::now()).await? {
+            crate::observability::event(
+                "dataprotection_key_rotated",
+                serde_json::json!({"scope": "webapp_startup"}),
+            );
+        }
+        Self::load_with_rotation(config, database, true).await
+    }
+
+    async fn load_with_rotation(
+        config: Config,
+        database: &tokio_postgres::Client,
+        _production: bool,
+    ) -> Result<Self, &'static str> {
         let csrf_name = format!(
             ".AspNetCore.Antiforgery.{}",
             URL_SAFE_NO_PAD.encode(&Sha256::digest(b"WebApp")[..8])
@@ -144,7 +165,12 @@ impl NewsContext {
     }
     pub(crate) fn enable_refresh(&self, postgres_url: String) {
         const QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
-        crate::admin_cookie::spawn_refresh(postgres_url, QUERY, Arc::clone(&self.keys));
+        crate::admin_cookie::spawn_refresh_with_rotation(
+            postgres_url,
+            QUERY,
+            Arc::clone(&self.keys),
+            true,
+        );
     }
     pub(crate) fn validate(&self, headers: &HeaderMap, request: &str) -> bool {
         let keys = self.keys.current();

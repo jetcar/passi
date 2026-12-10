@@ -696,14 +696,224 @@ fn refresh_interval() -> std::time::Duration {
         .unwrap_or(std::time::Duration::from_secs(60))
 }
 
+const KEYS_QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
+const KEY_LIFETIME_DAYS: i64 = 7;
+const ROTATION_LEAD_HOURS: i64 = 48;
+const ADVISORY_LOCK_ID: i64 = 0x5041_5353_4944_504b;
+
+/// Inspects the latest repository XML records and returns a replacement `(FriendlyName, Xml)`
+/// pair if no active or already-scheduled unrevoked key covers beyond the 48-hour lead window.
+pub(crate) fn plan_rotation(
+    records: &[String],
+    now: DateTime<Utc>,
+) -> Result<Option<(String, String)>, &'static str> {
+    if records.len() > 32 {
+        return Err("Unsupported cookie key repository size");
+    }
+    let lead_cutoff = now + chrono::Duration::hours(ROTATION_LEAD_HOURS);
+    let mut revoked_ids = std::collections::BTreeSet::new();
+    let mut global_cutoff: Option<DateTime<Utc>> = None;
+    let mut max_activation: Option<DateTime<Utc>> = None;
+
+    struct RawMeta {
+        id: Uuid,
+        creation: DateTime<Utc>,
+        activation: DateTime<Utc>,
+        expiration: DateTime<Utc>,
+    }
+    let mut metas = Vec::new();
+    for xml in records {
+        let document = parse_key_xml(xml)?;
+        let root = document.root_element();
+        match root.tag_name().name() {
+            "key" => {
+                if root.attribute("version") != Some("1") {
+                    return Err("Unsupported cookie key record");
+                }
+                let id = root
+                    .attribute("id")
+                    .and_then(|id| Uuid::parse_str(id).ok())
+                    .ok_or("Invalid cookie key identifier")?;
+                let children = xml_children(
+                    root,
+                    &[
+                        "creationDate",
+                        "activationDate",
+                        "expirationDate",
+                        "descriptor",
+                    ],
+                )?;
+                let parse_date = |node| -> Result<DateTime<Utc>, &'static str> {
+                    DateTime::parse_from_rfc3339(xml_text(node)?)
+                        .map(|d| d.with_timezone(&Utc))
+                        .map_err(|_| "Invalid cookie key date")
+                };
+                let creation = parse_date(children[0])?;
+                let activation = parse_date(children[1])?;
+                let expiration = parse_date(children[2])?;
+                max_activation = Some(max_activation.map_or(activation, |m| m.max(activation)));
+                metas.push(RawMeta {
+                    id,
+                    creation,
+                    activation,
+                    expiration,
+                });
+            }
+            "revocation" => {
+                if root.attribute("version") != Some("1") {
+                    return Err("Unsupported cookie revocation version");
+                }
+                let children = xml_children(root, &["revocationDate", "key", "reason"])?;
+                let date = DateTime::parse_from_rfc3339(xml_text(children[0])?)
+                    .map_err(|_| "Invalid cookie revocation date")?
+                    .with_timezone(&Utc);
+                let id = children[1]
+                    .attribute("id")
+                    .ok_or("Missing cookie revocation key")?;
+                if id == "*" {
+                    global_cutoff = Some(global_cutoff.map_or(date, |old| old.max(date)));
+                } else {
+                    let id = Uuid::parse_str(id).map_err(|_| "Invalid cookie revocation key")?;
+                    revoked_ids.insert(id);
+                }
+            }
+            _ => return Err("Unsupported cookie repository record"),
+        }
+    }
+
+    let is_revoked = |m: &RawMeta| {
+        revoked_ids.contains(&m.id) || global_cutoff.is_some_and(|cutoff| m.creation < cutoff)
+    };
+    let has_future_coverage = metas
+        .iter()
+        .any(|m| !is_revoked(m) && m.activation > now && m.expiration > lead_cutoff);
+    let active_valid_beyond_lead = !records.is_empty()
+        && AdminCookieKeys::from_records(records, now, true)
+            .ok()
+            .is_some_and(|ring| ring.keys[ring.default_index].expiration > lead_cutoff);
+
+    if active_valid_beyond_lead || has_future_coverage {
+        return Ok(None);
+    }
+
+    // Ensure the replacement activation timestamp is strictly greater than any existing key
+    // without moving into the future relative to `now` unless a tie already sits at `now`.
+    let activation = match max_activation {
+        Some(m) if m >= now => return Ok(None),
+        _ => now,
+    };
+    let expiration = activation + chrono::Duration::days(KEY_LIFETIME_DAYS);
+    let id = Uuid::new_v4();
+    let mut master = [0u8; 64];
+    OsRng
+        .try_fill_bytes(&mut master)
+        .map_err(|_| "Data Protection key entropy unavailable")?;
+    let xml = format_key_xml(id, activation, activation, expiration, &master);
+    Ok(Some((format!("key-{id}"), xml)))
+}
+
+fn format_key_xml(
+    id: Uuid,
+    creation: DateTime<Utc>,
+    activation: DateTime<Utc>,
+    expiration: DateTime<Utc>,
+    master: &[u8; 64],
+) -> String {
+    let creation_str = creation.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let activation_str = activation.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let expiration_str = expiration.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+    let master_b64 = STANDARD.encode(master);
+    format!(
+        "<key id=\"{id}\" version=\"1\">\
+         <creationDate>{creation_str}</creationDate>\
+         <activationDate>{activation_str}</activationDate>\
+         <expirationDate>{expiration_str}</expirationDate>\
+         <descriptor deserializerType=\"Microsoft.AspNetCore.DataProtection.AuthenticatedEncryption.ConfigurationModel.AuthenticatedEncryptorDescriptorDeserializer, Microsoft.AspNetCore.DataProtection, Version=10.0.0.0, Culture=neutral, PublicKeyToken=adb9793829ddae60\">\
+           <descriptor>\
+             <encryption algorithm=\"AES_256_CBC\"/>\
+             <validation algorithm=\"HMACSHA256\"/>\
+             <masterKey xmlns:p4=\"http://schemas.asp.net/2015/03/dataProtection\" p4:requiresEncryption=\"true\">\
+               <value>{master_b64}</value>\
+             </masterKey>\
+           </descriptor>\
+         </descriptor>\
+       </key>"
+    )
+}
+
+async fn read_key_records(rows: Vec<tokio_postgres::Row>) -> Result<Vec<String>, &'static str> {
+    rows.iter()
+        .map(|row| {
+            row.get::<_, Option<String>>(0)
+                .ok_or("Missing or oversized cookie key XML")
+        })
+        .collect()
+}
+
+/// Ensures `"DataProtectionKeys"` contains an unrevoked active key valid beyond the
+/// 48-hour lead window, using a PostgreSQL transaction advisory lock across instances.
+pub(crate) async fn ensure_active_key(
+    client: &mut tokio_postgres::Client,
+    now: DateTime<Utc>,
+) -> Result<bool, &'static str> {
+    let rows = client
+        .query(KEYS_QUERY, &[])
+        .await
+        .map_err(|_| "Cannot read Data Protection keys")?;
+    let records = read_key_records(rows).await?;
+    if plan_rotation(&records, now)?.is_none() {
+        return Ok(false);
+    }
+
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|_| "Cannot start Data Protection key rotation transaction")?;
+    tx.execute("SELECT pg_advisory_xact_lock($1)", &[&ADVISORY_LOCK_ID])
+        .await
+        .map_err(|_| "Cannot lock Data Protection key rotation")?;
+    let rows = tx
+        .query(KEYS_QUERY, &[])
+        .await
+        .map_err(|_| "Cannot reload Data Protection keys under lock")?;
+    let records = read_key_records(rows).await?;
+    let inserted = match plan_rotation(&records, Utc::now())? {
+        Some((friendly_name, xml)) => {
+            tx.execute(
+                "INSERT INTO \"DataProtectionKeys\" (\"FriendlyName\", \"Xml\") VALUES ($1, $2)",
+                &[&friendly_name, &xml],
+            )
+            .await
+            .map_err(|_| "Cannot insert rotated Data Protection key")?;
+            true
+        }
+        None => false,
+    };
+    tx.commit()
+        .await
+        .map_err(|_| "Cannot commit Data Protection key rotation")?;
+    Ok(inserted)
+}
+
 /// Refresh a production keyring from the Data Protection table. Failed reloads
 /// keep the last complete ring; empty/invalid repositories are ignored.
 pub fn spawn_refresh(postgres_url: String, query: &'static str, ring: Arc<KeyRing>) {
+    spawn_refresh_with_rotation(postgres_url, query, ring, false);
+}
+
+/// Refreshes a production keyring and, when `rotate` is true, automatically generates
+/// replacement Data Protection keys in PostgreSQL before the active key expires.
+pub fn spawn_refresh_with_rotation(
+    postgres_url: String,
+    query: &'static str,
+    ring: Arc<KeyRing>,
+    rotate: bool,
+) {
     tokio::spawn(async move {
         let interval = refresh_interval();
         loop {
             tokio::time::sleep(interval).await;
-            let Ok((client, connection)) =
+            let Ok((mut client, connection)) =
                 tokio_postgres::connect(&postgres_url, tokio_postgres::NoTls).await
             else {
                 continue;
@@ -711,14 +921,13 @@ pub fn spawn_refresh(postgres_url: String, query: &'static str, ring: Arc<KeyRin
             tokio::spawn(async move {
                 let _ = connection.await;
             });
+            if rotate && let Ok(true) = ensure_active_key(&mut client, Utc::now()).await {
+                eprintln!("{{\"level\":\"info\",\"event\":\"dataprotection_key_rotated\"}}");
+            }
             let Ok(rows) = client.query(query, &[]).await else {
                 continue;
             };
-            let records: Result<Vec<_>, _> = rows
-                .iter()
-                .map(|row| row.get::<_, Option<String>>(0).ok_or(()))
-                .collect();
-            let Ok(records) = records else {
+            let Ok(records) = read_key_records(rows).await else {
                 continue;
             };
             if let Ok(keys) =
@@ -1159,5 +1368,49 @@ mod database_key_tests {
     #[test]
     fn future_global_cutoff_applies_immediately_and_blocks_default() {
         assert!(ring(vec![newer_created(), global("2028-01-01T00:00:00Z")]).is_err());
+    }
+
+    #[test]
+    fn rotation_plan_generates_valid_xml_when_empty_expired_revoked_or_expiring_soon() {
+        let now = DateTime::parse_from_rfc3339("2026-12-10T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // Empty repository produces an initial valid 7-day key.
+        let (name, generated) = plan_rotation(&[], now).unwrap().expect("initial key");
+        assert!(name.starts_with("key-"));
+        let ring = AdminCookieKeys::from_database_records(std::slice::from_ref(&generated), now)
+            .expect("generated key loads");
+        let protected = ring
+            .protect_payload(b"hello", &PURPOSES, now)
+            .expect("generated key encrypts");
+        assert_eq!(
+            ring.unprotect_payload(&protected, &PURPOSES).unwrap(),
+            b"hello"
+        );
+
+        // Key valid for > 48h does not rotate early.
+        assert!(
+            plan_rotation(std::slice::from_ref(&generated), now)
+                .unwrap()
+                .is_none()
+        );
+
+        // Key with <= 48h remaining triggers replacement.
+        let near_expiry = now + chrono::Duration::days(5) + chrono::Duration::hours(1);
+        assert!(
+            plan_rotation(std::slice::from_ref(&generated), near_expiry)
+                .unwrap()
+                .is_some()
+        );
+
+        // Revoked key triggers replacement immediately.
+        let id = ring.keys[0].id.to_string();
+        let revoked_records = vec![generated.clone(), revocation(&id)];
+        assert!(
+            plan_rotation(&revoked_records, now + chrono::Duration::seconds(1))
+                .unwrap()
+                .is_some()
+        );
     }
 }

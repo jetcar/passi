@@ -720,7 +720,7 @@ impl NewsState {
         {
             return Err("WebApp BFF and login require cookie protection configuration");
         }
-        let (database, connection) =
+        let (mut database, connection) =
             tokio_postgres::connect(&c.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Cannot connect News database")?;
@@ -730,7 +730,9 @@ impl NewsState {
             }
         });
         let context = match c.context {
-            Some(config) => Some(crate::news_context::NewsContext::load(config, &database).await?),
+            Some(config) => Some(
+                crate::news_context::NewsContext::load_production(config, &mut database).await?,
+            ),
             None => None,
         };
         if let Some(context) = &context {

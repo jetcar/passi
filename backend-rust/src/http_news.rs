@@ -22,10 +22,24 @@ pub struct NewsState {
     database: tokio_postgres::Client,
     public_base: String,
     reaction_windows: Mutex<HashMap<String, (Instant, u64)>>,
+    board_game_limiter: crate::board_games::BoardGameRateLimiter,
     context: Option<crate::news_context::NewsContext>,
     oauth_bff: Option<OAuthBff>,
     smart_home_bff: Option<crate::smart_home_bff::SmartHomeBff>,
     web_login: Option<crate::web_login::WebLogin>,
+}
+impl NewsState {
+    pub(crate) fn database(&self) -> &tokio_postgres::Client {
+        &self.database
+    }
+    pub(crate) fn context(&self) -> &crate::news_context::NewsContext {
+        self.context
+            .as_ref()
+            .expect("NewsContext verified before handler dispatch")
+    }
+    pub(crate) fn board_game_limiter(&self) -> &crate::board_games::BoardGameRateLimiter {
+        &self.board_game_limiter
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -674,6 +688,7 @@ impl NewsState {
             database,
             public_base,
             reaction_windows: Mutex::new(HashMap::new()),
+            board_game_limiter: crate::board_games::BoardGameRateLimiter::default(),
             context,
             oauth_bff: c.oauth_bff.map(OAuthBff::new).transpose()?,
             smart_home_bff,
@@ -734,6 +749,7 @@ impl NewsState {
             database,
             public_base: public.as_str().trim_end_matches('/').to_owned(),
             reaction_windows: Mutex::new(HashMap::new()),
+            board_game_limiter: crate::board_games::BoardGameRateLimiter::default(),
             context,
             oauth_bff,
             smart_home_bff,
@@ -1070,6 +1086,23 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             "X-Correlation-ID",
             crate::http::correlation_id(request.headers()),
         );
+        return response;
+    }
+    if path.eq_ignore_ascii_case("/api/board-games/interest/token") && state.context.is_some() {
+        let correlation = crate::http::correlation_id(request.headers());
+        let mut response =
+            crate::board_games::handle_token(&state, request.method(), request.headers());
+        response
+            .headers_mut()
+            .insert("X-Correlation-ID", correlation);
+        return response;
+    }
+    if path.eq_ignore_ascii_case("/api/board-games/interest") && state.context.is_some() {
+        let correlation = crate::http::correlation_id(request.headers());
+        let mut response = crate::board_games::handle_subscribe(&state, request).await;
+        response
+            .headers_mut()
+            .insert("X-Correlation-ID", correlation);
         return response;
     }
     if (path.eq_ignore_ascii_case("/api/userinfo")

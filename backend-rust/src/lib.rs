@@ -2,6 +2,7 @@
 
 mod admin_cookie;
 pub mod auth;
+mod board_games;
 mod certificate_renewal;
 mod contract_delete_email;
 pub mod contract_notifications;

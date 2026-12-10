@@ -98,7 +98,7 @@
         </div>
 
         <div v-if="allowed === false" class="alert alert-warning">
-            {{ $t('news.admin.adminOnly') }} <a href="/Auth/Login">{{ $t('navigation.login') }}</a> {{ $t('news.admin.withAdmin') }}
+            {{ $t('news.admin.adminOnly') }} <a href="/login?returnUrl=%2Fnews%2Fadmin">{{ $t('navigation.login') }}</a> {{ $t('news.admin.withAdmin') }}
         </div>
 
         <template v-else-if="allowed">

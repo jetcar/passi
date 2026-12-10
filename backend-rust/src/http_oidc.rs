@@ -476,6 +476,8 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
         .map(|r| r.strip_suffix('/').unwrap_or(&r).to_owned());
     let route = decoded_route.as_ref().map(|r| r.to_ascii_lowercase());
     let user_info = route.as_deref() == Some("connect/userinfo");
+    let authorize =
+        state.login.is_some() && state.check.is_some() && route.as_deref() == Some("api/authorize");
     let login = state.login.is_some() && route.as_deref() == Some("api/login");
     let check = state.check.is_some() && route.as_deref() == Some("api/check");
     let token = state.token.is_some() && route.as_deref() == Some("connect/token");
@@ -485,7 +487,9 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
     let login_page = login_page_route && request.method() == Method::GET;
     let asset_route = if state.wwwroot.is_some() {
         decoded_route.as_deref().filter(|route| {
-            route.starts_with("assets/") || matches!(*route, "passi-icon.png" | "favicon.ico")
+            route.starts_with("assets/")
+                || route.starts_with("img/")
+                || matches!(*route, "passi-icon.png" | "favicon.ico")
         })
     } else {
         None
@@ -519,6 +523,7 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
     let rotation = client_path.is_some_and(|(_, rotation)| rotation);
     let mut response = if rest.to_ascii_lowercase().contains("%2f")
         || !(user_info
+            || authorize
             || login
             || check
             || token
@@ -584,6 +589,13 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
             state.discovery()
         };
         crate::http_format::json(StatusCode::OK, value, request.headers())
+    } else if authorize {
+        crate::oidc_authorize::authorize(
+            state.check.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+        )
+        .await
     } else if check {
         state
             .check
@@ -592,12 +604,7 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
             .check(request.uri().query(), request.headers())
             .await
     } else if login {
-        state
-            .login
-            .as_ref()
-            .unwrap()
-            .login(request.uri().query(), request.headers())
-            .await
+        login_with_session_binding(&state, request.uri().query(), request.headers()).await
     } else if dynamic {
         let peer = peer_ip(&request);
         let (parts, body) = request.into_parts();
@@ -652,6 +659,43 @@ fn peer_ip(request: &Request) -> Option<IpAddr> {
         .extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip())
+}
+
+async fn login_with_session_binding(
+    state: &OidcState,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    let check = state.check.as_ref();
+    let require_token =
+        check.is_some_and(|c| c.is_production()) || headers.contains_key("X-Passi-Login-Token");
+    if require_token
+        && let Some(check) = check
+        && let Err(response) =
+            crate::oidc_authorize::verify_and_consume_login_token(check, query, headers).await
+    {
+        return response;
+    }
+    let response = state.login.as_ref().unwrap().login(query, headers).await;
+    if response.status() == StatusCode::OK
+        && require_token
+        && let Some(check) = check
+    {
+        let (parts, body) = response.into_parts();
+        let Ok(bytes) = axum::body::to_bytes(body, 65_536).await else {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes)
+            && let Some(session_id) = value.get("sessionId").and_then(|v| v.as_str())
+            && crate::oidc_authorize::bind_login_session(check, session_id, query, headers)
+                .await
+                .is_err()
+        {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    response
 }
 
 async fn userinfo(state: &OidcState, request: Request) -> Response {

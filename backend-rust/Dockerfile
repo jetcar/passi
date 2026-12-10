@@ -1,9 +1,15 @@
-FROM node:23-bookworm-slim AS webui
+FROM node:24-bookworm-slim AS webui
 
 WORKDIR /web/WebApp/vue-project
 COPY WebApp/vue-project/package.json ./
 RUN npm install --no-audit --no-fund
 COPY WebApp/vue-project ./
+RUN npm run build
+
+WORKDIR /web/OpenIDC/vue-project
+COPY OpenIDC/vue-project/package.json ./
+RUN npm install --no-audit --no-fund
+COPY OpenIDC/vue-project ./
 RUN npm run build
 
 FROM rust:1.98.1-bookworm AS build
@@ -25,6 +31,7 @@ WORKDIR /app
 COPY --from=build /src/target/release/passi-backend /usr/local/bin/passi-backend
 COPY backend-rust/THIRD-PARTY-NOTICES.md /app/THIRD-PARTY-NOTICES.md
 COPY OpenIDC/wwwroot ./openidc
+COPY --from=webui /web/OpenIDC/wwwroot ./openidc
 COPY --from=webui /web/WebApp/wwwroot ./webapp
 
 ENV PASSI_RUST_LISTEN=0.0.0.0:5088

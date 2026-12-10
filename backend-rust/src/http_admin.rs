@@ -323,28 +323,13 @@ fn logout_response(headers: &HeaderMap) -> Response {
 }
 
 fn apply_renewal(mut response: Response, renewal: RenewedCookie) -> Response {
-    let mut attributes = String::new();
-    if let Some(expires) = renewal.expires {
-        attributes.push_str(&format!(
-            "; expires={}",
-            expires.format("%a, %d %b %Y %H:%M:%S GMT")
-        ));
-    }
-    attributes.push_str("; path=/passiapi; samesite=lax; httponly");
-    let name = ".AspNetCore.Cookies";
-    let template_len = name.len() + 1 + attributes.len();
-    let mut cookies = Vec::new();
-    if template_len + renewal.value.len() < 4050 {
-        cookies.push(format!("{name}={}{attributes}", renewal.value));
-    } else {
-        let chunk_size = 4050 - template_len - 3;
-        let count = renewal.value.len().div_ceil(chunk_size);
-        cookies.push(format!("{name}=chunks-{count}{attributes}"));
-        for (index, chunk) in renewal.value.as_bytes().chunks(chunk_size).enumerate() {
-            let value = std::str::from_utf8(chunk).expect("base64 cookie is ASCII");
-            cookies.push(format!("{name}C{}={value}{attributes}", index + 1));
-        }
-    }
+    let cookies = crate::admin_cookie::auth_cookie_headers(
+        &renewal.value,
+        renewal.expires,
+        "; path=/passiapi; samesite=lax; httponly",
+        0,
+        |_| false,
+    );
     for cookie in cookies {
         let Ok(value) = cookie.parse() else {
             return failure("Invalid renewal cookie header");

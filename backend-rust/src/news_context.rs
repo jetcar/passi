@@ -46,6 +46,7 @@ pub(crate) struct NewsContext {
     keys: Arc<KeyRing>,
     csrf_name: String,
     admins: Vec<String>,
+    sliding_expiration: bool,
 }
 impl NewsContext {
     pub(crate) fn issue_web_cookie(
@@ -125,7 +126,7 @@ impl NewsContext {
     async fn load_with_rotation(
         config: Config,
         database: &tokio_postgres::Client,
-        _production: bool,
+        production: bool,
     ) -> Result<Self, &'static str> {
         let csrf_name = format!(
             ".AspNetCore.Antiforgery.{}",
@@ -161,7 +162,67 @@ impl NewsContext {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect(),
+            sliding_expiration: production,
         })
+    }
+    pub(crate) fn sliding_expiration(&self) -> bool {
+        self.sliding_expiration
+    }
+    pub(crate) fn prepare_renewal(
+        &self,
+        headers: &HeaderMap,
+        now: chrono::DateTime<Utc>,
+    ) -> Option<crate::admin_cookie::PendingRenewal> {
+        if !self.sliding_expiration {
+            return None;
+        }
+        let keys = self.keys.current();
+        let ticket = cookie(headers, ".AspNetCore.Cookies")
+            .and_then(|v| keys.authenticate_with_purposes(&v, &AUTH_PURPOSES, now))?;
+        if !ticket.is_authenticated() {
+            return None;
+        }
+        ticket.prepare_renewal(now).ok().flatten()
+    }
+    pub(crate) fn apply_renewal(
+        &self,
+        response: &mut Response,
+        renewal: crate::admin_cookie::PendingRenewal,
+        request_headers: &HeaderMap,
+    ) {
+        let current_keys = self.keys.current();
+        let Ok(cookie) =
+            current_keys.protect_renewal_with_purposes(renewal, &AUTH_PURPOSES, Utc::now())
+        else {
+            return;
+        };
+        let old_chunks = raw_cookie(request_headers, ".AspNetCore.Cookies")
+            .and_then(|value| value.strip_prefix("chunks-").map(str::to_owned))
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let headers = crate::admin_cookie::auth_cookie_headers(
+            &cookie.value,
+            cookie.expires,
+            "; path=/; secure; samesite=lax; httponly",
+            old_chunks,
+            |key| raw_cookie(request_headers, key).is_some_and(|v| !v.is_empty()),
+        );
+        for line in headers {
+            if let Ok(value) = line.parse() {
+                response.headers_mut().append(header::SET_COOKIE, value);
+            }
+        }
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, "no-cache, no-store".parse().unwrap());
+        response
+            .headers_mut()
+            .insert(header::PRAGMA, "no-cache".parse().unwrap());
+        response.headers_mut().insert(
+            header::EXPIRES,
+            "Thu, 01 Jan 1970 00:00:00 GMT".parse().unwrap(),
+        );
     }
     pub(crate) fn enable_refresh(&self, postgres_url: String) {
         const QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
@@ -341,18 +402,19 @@ impl NewsContext {
         Ok(response)
     }
 }
+fn raw_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|v| v.trim().split_once('='))
+        .rfind(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.trim_matches('"').to_owned())
+}
+
 fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
-    let raw = |name: &str| {
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|v| v.trim().split_once('='))
-            .rfind(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.trim_matches('"').to_owned())
-    };
-    let value = raw(name)?;
+    let value = raw_cookie(headers, name)?;
     if name == ".AspNetCore.Cookies"
         && let Some(count) = value
             .strip_prefix("chunks-")
@@ -362,7 +424,7 @@ fn cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     {
         let mut joined = String::new();
         for index in 1..=count {
-            let chunk = raw(&format!("{name}C{index}"))?;
+            let chunk = raw_cookie(headers, &format!("{name}C{index}"))?;
             if chunk.is_empty() {
                 return None;
             }
@@ -457,4 +519,93 @@ fn token_string<'a>(bytes: &'a [u8], position: &mut usize) -> Option<&'a str> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::admin_cookie::format_key_xml;
+    use axum::{body::Body, http::StatusCode};
+    use chrono::Duration;
+    use std::collections::BTreeMap;
+
+    fn test_context(sliding: bool) -> (NewsContext, String) {
+        let now = Utc::now();
+        let xml = format_key_xml(
+            uuid::Uuid::new_v4(),
+            now - Duration::days(1),
+            now - Duration::days(1),
+            now + Duration::days(45),
+            &[7u8; 64],
+        );
+        let keys = KeyRing::new(
+            AdminCookieKeys::from_database_records(std::slice::from_ref(&xml), now)
+                .expect("load test keyring"),
+        );
+        (
+            NewsContext {
+                keys,
+                csrf_name: ".AspNetCore.Antiforgery.test".into(),
+                admins: Vec::new(),
+                sliding_expiration: sliding,
+            },
+            xml,
+        )
+    }
+
+    #[test]
+    fn sliding_renewal_extends_30_day_web_cookie_past_half_life() {
+        let (ctx, _) = test_context(true);
+        let now = Utc::now();
+        let issued = now - Duration::days(16);
+        let expires = now + Duration::days(14);
+        let rfc = |dt: chrono::DateTime<Utc>| dt.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let claims = vec![(NAME_ID.into(), "user-123".into())];
+        let props = BTreeMap::from([
+            (".issued".into(), rfc(issued)),
+            (".expires".into(), rfc(expires)),
+            (".persistent".into(), String::new()),
+        ]);
+        let cookie_val = ctx.issue_web_cookie(claims, props).expect("issue cookie");
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(
+            header::COOKIE,
+            format!(".AspNetCore.Cookies={cookie_val}").parse().unwrap(),
+        );
+
+        let renewal = ctx
+            .prepare_renewal(&req_headers, now)
+            .expect("past half-life should renew");
+        let mut response = Response::builder()
+            .status(StatusCode::OK)
+            .body(Body::empty())
+            .unwrap();
+        ctx.apply_renewal(&mut response, renewal, &req_headers);
+
+        let set_cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .and_then(|v| v.to_str().ok())
+            .expect("Set-Cookie header emitted");
+        assert!(set_cookie.starts_with(".AspNetCore.Cookies="));
+        assert!(set_cookie.contains("path=/; secure; samesite=lax; httponly"));
+        let raw_new = set_cookie
+            .split(';')
+            .next()
+            .unwrap()
+            .strip_prefix(".AspNetCore.Cookies=")
+            .unwrap();
+        let mut new_headers = HeaderMap::new();
+        new_headers.insert(
+            header::COOKIE,
+            format!(".AspNetCore.Cookies={raw_new}").parse().unwrap(),
+        );
+        assert!(ctx.user_identity(&new_headers).0);
+        // Freshly renewed ticket should not renew again immediately.
+        assert!(ctx.prepare_renewal(&new_headers, now).is_none());
+
+        // Disabled sliding expiration never renews even past half-life.
+        let (no_sliding, _) = test_context(false);
+        assert!(no_sliding.prepare_renewal(&req_headers, now).is_none());
+    }
 }

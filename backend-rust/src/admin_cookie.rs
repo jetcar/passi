@@ -506,8 +506,17 @@ impl AdminCookieKeys {
         renewal: PendingRenewal,
         now: DateTime<Utc>,
     ) -> Result<RenewedCookie, &'static str> {
+        self.protect_renewal_with_purposes(renewal, &PURPOSES, now)
+    }
+
+    pub fn protect_renewal_with_purposes(
+        &self,
+        renewal: PendingRenewal,
+        purposes: &[&str],
+        now: DateTime<Utc>,
+    ) -> Result<RenewedCookie, &'static str> {
         Ok(RenewedCookie {
-            value: self.protect_payload(&renewal.plaintext, &PURPOSES, now)?,
+            value: self.protect_payload(&renewal.plaintext, purposes, now)?,
             expires: renewal.expires,
         })
     }
@@ -812,7 +821,7 @@ pub(crate) fn plan_rotation(
     Ok(Some((format!("key-{id}"), xml)))
 }
 
-fn format_key_xml(
+pub(crate) fn format_key_xml(
     id: Uuid,
     creation: DateTime<Utc>,
     activation: DateTime<Utc>,
@@ -970,6 +979,54 @@ fn read_ticket(bytes: &[u8]) -> Option<CookieTicket> {
         serialized_identities,
         property_order,
     })
+}
+
+pub fn auth_cookie_headers<F>(
+    cookie_value: &str,
+    expires: Option<DateTime<Utc>>,
+    attributes_tail: &str,
+    old_chunks: usize,
+    mut has_old_chunk: F,
+) -> Vec<String>
+where
+    F: FnMut(&str) -> bool,
+{
+    let name = ".AspNetCore.Cookies";
+    let mut attributes = String::new();
+    if let Some(expires) = expires {
+        attributes.push_str(&format!(
+            "; expires={}",
+            expires.format("%a, %d %b %Y %H:%M:%S GMT")
+        ));
+    }
+    attributes.push_str(attributes_tail);
+    let template_len = name.len() + 1 + attributes.len();
+    let chunk_size = 4050 - template_len - 3;
+    let new_chunks = if template_len + cookie_value.len() >= 4050 {
+        cookie_value.len().div_ceil(chunk_size)
+    } else {
+        0
+    };
+    let mut headers = Vec::new();
+    for index in (new_chunks + 1)..=old_chunks {
+        let key = format!("{name}C{index}");
+        if !has_old_chunk(&key) {
+            break;
+        }
+        headers.push(format!(
+            "{key}=; expires=Thu, 01 Jan 1970 00:00:00 GMT{attributes_tail}"
+        ));
+    }
+    if new_chunks == 0 {
+        headers.push(format!("{name}={cookie_value}{attributes}"));
+    } else {
+        headers.push(format!("{name}=chunks-{new_chunks}{attributes}"));
+        for (index, chunk) in cookie_value.as_bytes().chunks(chunk_size).enumerate() {
+            let value = std::str::from_utf8(chunk).expect("base64 cookie is ASCII");
+            headers.push(format!("{name}C{}={value}{attributes}", index + 1));
+        }
+    }
+    headers
 }
 
 #[cfg(test)]

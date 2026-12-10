@@ -21,6 +21,7 @@ use std::{
 const NAME: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name";
 const EMAIL: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress";
 const SUBJECT: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
+const PRODUCTION_SESSION_SECONDS: i64 = 30 * 86_400;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Config {
@@ -55,6 +56,7 @@ pub(crate) struct WebLogin {
     token_endpoint: Mutex<Option<url::Url>>,
     tls_material: Option<(PathBuf, PathBuf)>,
     trusted_forwarded_proto: bool,
+    session_lifetime_seconds: Option<i64>,
 }
 impl WebLogin {
     pub(crate) fn load(address: SocketAddr, run: &str) -> Result<Option<Self>, &'static str> {
@@ -134,6 +136,7 @@ impl WebLogin {
             token_endpoint: Mutex::new(None),
             tls_material: Some((certificate, private_key)),
             trusted_forwarded_proto: false,
+            session_lifetime_seconds: None,
         }))
     }
     pub(crate) fn load_production(config: ProductionConfig) -> Result<Self, &'static str> {
@@ -179,6 +182,7 @@ impl WebLogin {
             token_endpoint: Mutex::new(None),
             tls_material: None,
             trusted_forwarded_proto: config.trusted_forwarded_proto,
+            session_lifetime_seconds: Some(PRODUCTION_SESSION_SECONDS),
         })
     }
     pub(crate) fn tls_material(&self) -> Option<(PathBuf, PathBuf)> {
@@ -495,7 +499,10 @@ impl WebLogin {
             claims.push((SUBJECT.into(), username))
         }
         let now = Utc::now();
-        let expires = now.checked_add_signed(chrono::Duration::seconds(i64::from(seconds)))?;
+        let lifetime_seconds = self
+            .session_lifetime_seconds
+            .unwrap_or_else(|| i64::from(seconds));
+        let expires = now.checked_add_signed(chrono::Duration::seconds(lifetime_seconds))?;
         let rfc = |date: DateTime<Utc>| date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
         let properties = BTreeMap::from([
             (".issued".into(), rfc(now)),
@@ -524,18 +531,6 @@ impl WebLogin {
             Some(value) => value,
             None => return fail("return url is not a valid header value"),
         };
-        let attributes = format!(
-            "; expires={}; path=/; secure; samesite=lax; httponly",
-            rfc(expires)
-        );
-        let name = ".AspNetCore.Cookies";
-        let template_len = name.len() + 1 + attributes.len();
-        let chunk_size = 4050 - template_len - 3;
-        let new_chunks = if template_len + cookie.len() >= 4050 {
-            cookie.len().div_ceil(chunk_size)
-        } else {
-            0
-        };
         let request_cookie = |key: &str| {
             headers
                 .get_all(header::COOKIE)
@@ -546,48 +541,21 @@ impl WebLogin {
                 .rfind(|(name, _)| name.eq_ignore_ascii_case(key))
                 .map(|(_, value)| value.trim_matches('"'))
         };
-        let old_chunks = request_cookie(name)
+        let old_chunks = request_cookie(".AspNetCore.Cookies")
             .and_then(|value| value.strip_prefix("chunks-"))
             .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
-            .and_then(|value| value.parse::<i32>().ok())
+            .and_then(|value| value.parse::<usize>().ok())
             .unwrap_or(0);
-        // Match ChunkingCookieManager: delete only contiguous surplus chunks
-        // actually received, stopping at the first missing/empty chunk.
-        for index in (new_chunks + 1)..=(old_chunks.max(0) as usize) {
-            let key = format!("{name}C{index}");
-            if request_cookie(&key).is_none_or(str::is_empty) {
-                break;
-            }
-            response.headers_mut().append(header::SET_COOKIE,
-                format!("{key}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; secure; samesite=lax; httponly").parse().ok()?);
-        }
-        if template_len + cookie.len() >= 4050 {
-            response.headers_mut().append(
-                header::SET_COOKIE,
-                format!(
-                    "{name}=chunks-{}{attributes}",
-                    cookie.len().div_ceil(chunk_size)
-                )
-                .parse()
-                .ok()?,
-            );
-            for (index, chunk) in cookie.as_bytes().chunks(chunk_size).enumerate() {
-                response.headers_mut().append(
-                    header::SET_COOKIE,
-                    format!(
-                        "{name}C{}={}{attributes}",
-                        index + 1,
-                        std::str::from_utf8(chunk).ok()?
-                    )
-                    .parse()
-                    .ok()?,
-                );
-            }
-        } else {
-            response.headers_mut().append(
-                header::SET_COOKIE,
-                format!("{name}={cookie}{attributes}").parse().ok()?,
-            );
+        for header_line in crate::admin_cookie::auth_cookie_headers(
+            &cookie,
+            Some(expires),
+            "; path=/; secure; samesite=lax; httponly",
+            old_chunks,
+            |key| request_cookie(key).is_some_and(|value| !value.is_empty()),
+        ) {
+            response
+                .headers_mut()
+                .append(header::SET_COOKIE, header_line.parse().ok()?);
         }
         response
             .headers_mut()
@@ -658,6 +626,7 @@ mod tests {
             assert_eq!(login.origin.as_str(), "https://passi.cloud/");
             assert_eq!(login.client_id, "SampleApp");
             assert_eq!(login.tls_material(), None);
+            assert_eq!(login.session_lifetime_seconds, Some(30 * 86_400));
         }
     }
 

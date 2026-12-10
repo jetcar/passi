@@ -1005,6 +1005,42 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             .insert("X-Correlation-ID", correlation);
         return response;
     }
+    let sliding = state
+        .context
+        .as_ref()
+        .is_some_and(|ctx| ctx.sliding_expiration());
+    let request_headers = if sliding && request.headers().contains_key(header::COOKIE) {
+        Some(request.headers().clone())
+    } else {
+        None
+    };
+    let renewal = request_headers
+        .as_ref()
+        .and_then(|hdrs| state.context.as_ref()?.prepare_renewal(hdrs, Utc::now()));
+    match dispatch_webapp_api(&state, request).await {
+        Ok(mut response) => {
+            if let (Some(renewal), Some(hdrs), Some(context)) =
+                (renewal, &request_headers, &state.context)
+                && response.extensions().get::<BffUnhandledError>().is_none()
+            {
+                context.apply_renewal(&mut response, renewal, hdrs);
+            }
+            response
+        }
+        Err(request) => next.run(*request).await,
+    }
+}
+
+async fn dispatch_webapp_api(
+    state: &Arc<NewsState>,
+    request: Request,
+) -> Result<Response, Box<Request>> {
+    let path = request
+        .uri()
+        .path()
+        .strip_suffix('/')
+        .unwrap_or(request.uri().path());
+    let segments: Vec<_> = path.split('/').collect();
     if segments
         .get(1)
         .is_some_and(|s| s.eq_ignore_ascii_case("api"))
@@ -1015,13 +1051,13 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
         && state.context.is_some()
     {
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = smart_home_bff_request(&state, request).await;
+        let mut response = smart_home_bff_request(state, request).await;
         if response.extensions().get::<BffUnhandledError>().is_none() {
             response
                 .headers_mut()
                 .insert("X-Correlation-ID", correlation);
         }
-        return response;
+        return Ok(response);
     }
     if request.method() == Method::POST
         && path.eq_ignore_ascii_case("/api/oauthclients")
@@ -1029,13 +1065,13 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
         && state.context.is_some()
     {
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = write_oauth_client(&state, request, None).await;
+        let mut response = write_oauth_client(state, request, None).await;
         if response.extensions().get::<BffUnhandledError>().is_none() {
             response
                 .headers_mut()
                 .insert("X-Correlation-ID", correlation);
         }
-        return response;
+        return Ok(response);
     }
     if request.method() == Method::PUT
         && segments.len() == 4
@@ -1047,10 +1083,10 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
     {
         let client_id = match bff_route_component(segments[3]) {
             Some(value) => value,
-            None => return reaction_problem(StatusCode::BAD_REQUEST, request.headers()),
+            None => return Ok(reaction_problem(StatusCode::BAD_REQUEST, request.headers())),
         };
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = write_oauth_client(&state, request, Some(&client_id)).await;
+        let mut response = write_oauth_client(state, request, Some(&client_id)).await;
         // An unhandled controller argument error clears the reference host's response headers.
         if response.extensions().get::<BffUnhandledError>().is_none()
             && !(client_id.trim().is_empty()
@@ -1060,7 +1096,7 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
                 .headers_mut()
                 .insert("X-Correlation-ID", correlation);
         }
-        return response;
+        return Ok(response);
     }
     let rotation = request.method() == Method::POST
         && segments.len() == 5
@@ -1075,17 +1111,17 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
     {
         let client_id = match bff_route_component(segments[3]) {
             Some(value) => value,
-            None => return reaction_problem(StatusCode::BAD_REQUEST, request.headers()),
+            None => return Ok(reaction_problem(StatusCode::BAD_REQUEST, request.headers())),
         };
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = bodyless_oauth_client(&state, request, &client_id, deletion).await;
+        let mut response = bodyless_oauth_client(state, request, &client_id, deletion).await;
         if !(client_id.trim().is_empty() && response.status() == StatusCode::INTERNAL_SERVER_ERROR)
         {
             response
                 .headers_mut()
                 .insert("X-Correlation-ID", correlation);
         }
-        return response;
+        return Ok(response);
     }
     if request.method() == Method::GET
         && (path.eq_ignore_ascii_case("/api/oauthclients")
@@ -1114,24 +1150,24 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             "X-Correlation-ID",
             crate::http::correlation_id(request.headers()),
         );
-        return response;
+        return Ok(response);
     }
     if path.eq_ignore_ascii_case("/api/board-games/interest/token") && state.context.is_some() {
         let correlation = crate::http::correlation_id(request.headers());
         let mut response =
-            crate::board_games::handle_token(&state, request.method(), request.headers());
+            crate::board_games::handle_token(state, request.method(), request.headers());
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if path.eq_ignore_ascii_case("/api/board-games/interest") && state.context.is_some() {
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = crate::board_games::handle_subscribe(&state, request).await;
+        let mut response = crate::board_games::handle_subscribe(state, request).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if (path.eq_ignore_ascii_case("/api/userinfo")
         || path.eq_ignore_ascii_case("/api/userloggedin"))
@@ -1154,29 +1190,29 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             "X-Correlation-ID",
             crate::http::correlation_id(request.headers()),
         );
-        return response;
+        return Ok(response);
     }
     if path.eq_ignore_ascii_case("/api/news/admin/preview")
         && state.context.is_some()
         && request.method() == Method::POST
     {
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = admin_write(&state, request, false, None).await;
+        let mut response = admin_write(state, request, false, None).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if path.eq_ignore_ascii_case("/api/news/admin/posts")
         && state.context.is_some()
         && request.method() == Method::POST
     {
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = admin_write(&state, request, true, None).await;
+        let mut response = admin_write(state, request, true, None).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if segments.len() == 7
         && segments[1].eq_ignore_ascii_case("api")
@@ -1194,11 +1230,11 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             .decode_utf8_lossy()
             .into_owned();
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = publication_transition(&state, request, &slug, publish).await;
+        let mut response = publication_transition(state, request, &slug, publish).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     let admin_read = (segments.len() == 5 || segments.len() == 6 && !segments[5].is_empty())
         && segments[1].eq_ignore_ascii_case("api")
@@ -1211,22 +1247,22 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
             .decode_utf8_lossy()
             .into_owned();
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = admin_delete(&state, request, &slug).await;
+        let mut response = admin_delete(state, request, &slug).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if admin_read && segments.len() == 6 && request.method() == Method::PUT {
         let slug = percent_encoding::percent_decode_str(segments[5])
             .decode_utf8_lossy()
             .into_owned();
         let correlation = crate::http::correlation_id(request.headers());
-        let mut response = admin_write(&state, request, true, Some(slug)).await;
+        let mut response = admin_write(state, request, true, Some(slug)).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     if admin_read && request.method() == Method::GET {
         let slug = segments.get(5).map(|s| {
@@ -1236,11 +1272,11 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
         });
         let correlation = crate::http::correlation_id(request.headers());
         let mut response =
-            admin_read_response(&state, request.uri(), request.headers(), slug.as_deref()).await;
+            admin_read_response(state, request.uri(), request.headers(), slug.as_deref()).await;
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     let reaction_route = segments.len() == 6
         && segments[1].eq_ignore_ascii_case("api")
@@ -1260,14 +1296,14 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
         let mut response = if request.method() == Method::PUT || request.method() == Method::DELETE
         {
             let on = request.method() == Method::PUT;
-            put_reaction(&state, request, &slug, &kind, on).await
+            put_reaction(state, request, &slug, &kind, on).await
         } else {
             empty(StatusCode::NOT_FOUND)
         };
         response
             .headers_mut()
             .insert("X-Correlation-ID", correlation);
-        return response;
+        return Ok(response);
     }
     let context = path.eq_ignore_ascii_case("/api/news/context") && state.context.is_some();
     let rss = path.eq_ignore_ascii_case("/news/rss.xml");
@@ -1282,7 +1318,7 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
                 .into_owned()
         });
     if !rss && !path.eq_ignore_ascii_case("/api/news") && slug.is_none() && !context {
-        return next.run(request).await;
+        return Err(Box::new(request));
     }
     let correlation = crate::http::correlation_id(request.headers());
     let mut response = if request.method() != Method::GET {
@@ -1296,15 +1332,15 @@ async fn dispatch(State(state): State<Arc<NewsState>>, request: Request, next: N
                 .response(request.headers())
                 .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
         } else if let Some(slug) = slug {
-            detail(&state, &slug, request.headers()).await
+            detail(state, &slug, request.headers()).await
         } else {
-            read(&state, request.uri(), request.headers(), rss).await
+            read(state, request.uri(), request.headers(), rss).await
         }
     };
     response
         .headers_mut()
         .insert("X-Correlation-ID", correlation);
-    response
+    Ok(response)
 }
 fn empty(status: StatusCode) -> Response {
     Response::builder()

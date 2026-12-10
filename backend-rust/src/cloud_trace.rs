@@ -259,21 +259,28 @@ impl TraceWorker {
     }
 }
 
-pub fn should_ignore_path(path: &str) -> bool {
-    if path == "/"
-        || path.eq_ignore_ascii_case("/health")
+pub(crate) fn is_health_or_status_path(path: &str) -> bool {
+    path.eq_ignore_ascii_case("/health")
         || path.eq_ignore_ascii_case("/metrics")
         || path.eq_ignore_ascii_case("/passiapi/api/status")
         || path.eq_ignore_ascii_case("/api/status")
-        || path.eq_ignore_ascii_case("/favicon.ico")
-    {
+        || path.to_ascii_lowercase().contains("health")
+}
+
+pub(crate) fn is_routine_poll_path(path: &str) -> bool {
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    trimmed.eq_ignore_ascii_case("/passiapi/api/smarthome/agent/exchange")
+        || trimmed.eq_ignore_ascii_case("/passiapi/api/smarthome/agent/exchange-schedule")
+}
+
+pub(crate) fn is_static_asset_path(path: &str) -> bool {
+    if path.eq_ignore_ascii_case("/favicon.ico") {
         return true;
     }
     let lower = path.to_ascii_lowercase();
     if lower.starts_with("/assets/")
         || lower.starts_with("/openidc/assets/")
         || lower.starts_with("/img/")
-        || lower.contains("health")
     {
         return true;
     }
@@ -283,6 +290,13 @@ pub fn should_ignore_path(path: &str) -> bool {
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
+}
+
+pub fn should_ignore_path(path: &str) -> bool {
+    path == "/"
+        || is_health_or_status_path(path)
+        || is_routine_poll_path(path)
+        || is_static_asset_path(path)
 }
 
 fn format_rfc3339_utc(time: SystemTime) -> String {
@@ -477,6 +491,11 @@ mod tests {
         assert!(should_ignore_path("/health"));
         assert!(should_ignore_path("/metrics"));
         assert!(should_ignore_path("/passiapi/api/status"));
+        assert!(should_ignore_path("/passiapi/api/smarthome/agent/exchange"));
+        assert!(should_ignore_path(
+            "/passiapi/api/smarthome/agent/exchange-schedule"
+        ));
+        assert!(!should_ignore_path("/passiapi/api/smarthome/agent/connect"));
         assert!(should_ignore_path("/openidc/assets/LoginView-abc.js"));
         assert!(should_ignore_path("/img/logo.png"));
         assert!(!should_ignore_path("/login"));

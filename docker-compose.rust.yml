@@ -1,6 +1,6 @@
 services:
   passi-rust:
-    image: jetcar/passi-rust@sha256:9a994077689046dee3efc29b2554e7d76aad7c158cf806bbeda0c51671129334
+    image: jetcar/passi-rust:latest
     profiles: ["rust-passiapi"]
     networks:
       haproxy_net: {}
@@ -11,6 +11,7 @@ services:
     volumes:
       - ../creds:/home/creds:ro
       - ../passi_config/smarthome-config.json:/run/secrets/smarthome-config.json:ro
+      - ../passi_config/admin-config.json:/run/secrets/admin-config.json:ro
     ports:
       - "127.0.0.1:15088:5088"
     environment:
@@ -31,7 +32,7 @@ services:
     restart: always
 
   openidc-rust:
-    image: jetcar/passi-rust@sha256:7fc6ee16bfc4964402d90752a27b4d638ff65489b11ccfd5955a4e04b2dc7b25
+    image: jetcar/passi-rust:latest
     profiles: ["rust-passiapi"]
     networks:
       haproxy_net: {}
@@ -61,7 +62,7 @@ services:
     restart: always
 
   webapp-rust:
-    image: jetcar/passi-rust@sha256:bf29d4c0c2b6dd4de4d9c71a1d5a7aaf5c8a1b15721e641c75a9d795d0b4448c
+    image: jetcar/passi-rust:latest
     profiles: ["rust-passiapi"]
     networks:
       haproxy_net: {}

@@ -104,6 +104,9 @@ jobs:
           - name: openidc
             dockerfile: OpenIDC/Dockerfile
             image: jetcar/openidc
+          - name: passi-rust
+            dockerfile: backend-rust/Dockerfile
+            image: jetcar/passi-rust
 
     steps:
       - name: Checkout code

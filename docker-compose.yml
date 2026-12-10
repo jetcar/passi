@@ -56,8 +56,6 @@ services:
       - "587:587"
       - "465:465"
     depends_on:
-      - passiwebapi
-      - webapp
       - mailler-backend
     networks:
       - haproxy_net
@@ -82,57 +80,6 @@ services:
     restart: unless-stopped
     depends_on:
       - haproxy
-  webapp:
-    image: jetcar/webapp:latest
-    networks:
-      - haproxy_net
-      - database_net
-    env_file:
-      - ../passi_config/dev.env
-    volumes:
-      - ../creds:/home/creds
-      - ../passi_identity_cert:/myapp/cert
-      - ../wwwroot/.well-known:/myapp/wwwroot/.well-known
-      - ../public:/myapp/wwwroot/public
-    depends_on:
-      database:
-        condition: service_healthy
-    restart: always
-  openidc:
-    image: jetcar/openidc:latest
-    networks:
-      - haproxy_net
-      - database_net
-      - redis_net
-    container_name: openidc
-    env_file:
-      - ../passi_config/dev.env
-    volumes:
-      - ../passi_identity_cert:/myapp/cert
-      - ../creds:/home/creds
-    depends_on:
-      database:
-        condition: service_healthy
-      passiwebapi:
-        condition: service_started
-    restart: always
-  passiwebapi:
-    image: jetcar/passiwebapi:latest
-    networks:
-      - haproxy_net
-      - database_net
-      - redis_net
-    depends_on:
-      database:
-        condition: service_healthy
-      redis:
-        condition: service_started
-    env_file:
-      - ../passi_config/dev.env
-    volumes:
-      - ../creds:/home/creds
-      - ../passi_identity_cert:/myapp/cert
-    restart: always
   mailler-backend:
     image: jetcar/mailler-backend:latest
     container_name: mailler-backend

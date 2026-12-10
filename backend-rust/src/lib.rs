@@ -53,3 +53,4 @@ mod smart_home_bff;
 mod smarthome_schedules;
 pub mod transport_tls;
 mod web_login;
+pub mod webapp_static;

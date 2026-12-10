@@ -16,7 +16,7 @@ use rsa::{
 use serde::Deserialize;
 use std::{
     net::{IpAddr, SocketAddr},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -444,7 +444,8 @@ async fn static_response(state: &OidcState, relative: &str) -> Response {
     let Some(root) = state.wwwroot.as_deref() else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some((bytes, content_type)) = read_static(root, relative).await else {
+    let Some((bytes, content_type)) = crate::webapp_static::read_static(root, relative).await
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut response = Response::new(Body::from(bytes));
@@ -453,46 +454,6 @@ async fn static_response(state: &OidcState, relative: &str) -> Response {
         content_type.parse().expect("static content type is valid"),
     );
     response
-}
-
-fn safe_relative(value: &str) -> bool {
-    !value.is_empty()
-        && value.split('/').all(|segment| {
-            !segment.is_empty()
-                && segment != "."
-                && segment != ".."
-                && !segment.contains('\\')
-                && !segment.chars().any(char::is_control)
-        })
-}
-
-async fn read_static(root: &Path, relative: &str) -> Option<(Vec<u8>, &'static str)> {
-    if !safe_relative(relative) {
-        return None;
-    }
-    let path = root.join(relative).canonicalize().ok()?;
-    if !path.starts_with(root) {
-        return None;
-    }
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(path))
-        .await
-        .ok()?
-        .ok()?;
-    Some((bytes, content_type(relative)))
-}
-
-fn content_type(relative: &str) -> &'static str {
-    match relative.rsplit_once('.').map(|(_, extension)| extension) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json") => "application/json; charset=utf-8",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("ico") => "image/x-icon",
-        Some("woff" | "woff2") => "font/woff2",
-        _ => "application/octet-stream",
-    }
 }
 
 pub fn with_oidc(app: Router, state: OidcState) -> Router {
@@ -761,6 +722,7 @@ fn diagnostic_date(seconds: i64) -> String {
 #[cfg(test)]
 mod metadata_tests {
     use super::*;
+    use crate::webapp_static::{read_static, safe_relative};
     fn state() -> OidcState {
         OidcState::from_jwks("http://127.0.0.1:53210/openidc".into(), br#"{"keys":[{"kty":"RSA","kid":"selected","n":"DKE","e":"EQ"},{"kty":"RSA","kid":"other","n":"DKE","e":"EQ"}]}"#).unwrap()
     }

@@ -60,10 +60,23 @@ pub(crate) async fn request_code(
         return http_format::encoded(StatusCode::BAD_REQUEST,json!({"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"Email":["The Email field is required."]},"traceId":Uuid::new_v4().to_string()}).to_string(),"application/problem+json",headers);
     };
     match prepare(state, email).await {
-        Ok(Some(code)) => match crate::contract_delete_email::record(state, email, &code).await {
-            Ok(()) => StatusCode::OK.into_response(),
-            Err(error) => failure(&error.to_string()),
-        },
+        Ok(Some(code)) => {
+            if state.notification_directory.is_some() && crate::contract_delete_email::enabled() {
+                match crate::contract_delete_email::record(state, email, &code).await {
+                    Ok(()) => StatusCode::OK.into_response(),
+                    Err(error) => failure(&error.to_string()),
+                }
+            } else if state.do_not_send_mail {
+                StatusCode::OK.into_response()
+            } else if let Some(sender) = state.signup_email.as_ref() {
+                match sender.send(email, &code).await {
+                    Ok(()) => StatusCode::OK.into_response(),
+                    Err(error) => failure(&error),
+                }
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        }
         Ok(None) => StatusCode::OK.into_response(),
         Err(_) => http_format::internal_error(),
     }

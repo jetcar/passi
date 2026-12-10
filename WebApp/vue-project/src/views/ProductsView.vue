@@ -181,7 +181,7 @@ const featureKeys = (product: Product) => Array.from({ length: 5 }, (_, index) =
 
 <template>
   <div class="products-page">
-    <section class="products-header bg-gradient text-white py-5">
+    <section class="products-header text-white py-5">
       <div class="container text-center">
         <h1 class="display-4 fw-bold mb-3">{{ $t('products.title') }}</h1>
         <p class="lead mb-4">{{ $t('products.subtitle') }}</p>
@@ -273,9 +273,33 @@ const featureKeys = (product: Product) => Array.from({ length: 5 }, (_, index) =
 </template>
 
 <style scoped>
-.products-header { padding: 60px 0; }
-.bg-gradient { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); }
-.filter-pill { border-radius: 999px; }
+.products-header {
+  padding: 60px 0;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  color: #ffffff;
+}
+.products-header .lead { color: rgba(255, 255, 255, 0.92); }
+.filter-pill {
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  transition: all 0.2s ease;
+}
+.filter-pill.btn-outline-light {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.14);
+}
+.filter-pill.btn-outline-light:hover,
+.filter-pill.btn-outline-light:focus-visible {
+  color: #2d3748;
+  background: #ffffff;
+  border-color: #ffffff;
+}
+.filter-pill.btn-light {
+  color: #2d3748;
+  background: #ffffff;
+  border-color: #ffffff;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+}
 .products-section { padding: 60px 0; }
 .product-card { background: white; border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.1); overflow: hidden; transition: transform .3s ease, box-shadow .3s ease; }
 .product-card:hover { transform: translateY(-6px); box-shadow: 0 20px 40px rgba(0,0,0,.15); }

@@ -20,90 +20,11 @@ env:
   DOCKER_USERNAME: jetcar
 
 jobs:
-  build-common:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      security-events: write
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Write build number to version files
-        run: |
-          BUILD_NUMBER="${{ github.run_number }}"
-          printf "%s\n" "$BUILD_NUMBER" > WebApp/wwwroot/version.txt
-          printf "%s\n" "$BUILD_NUMBER" > OpenIDC/wwwroot/version.txt
-          echo "WebApp version.txt=$(cat WebApp/wwwroot/version.txt)"
-          echo "OpenIDC version.txt=$(cat OpenIDC/wwwroot/version.txt)"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ env.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      - name: Extract version tags
-        id: version
-        run: |
-          echo "sha_short=$(git rev-parse --short HEAD)" >> $GITHUB_OUTPUT
-          echo "branch=${GITHUB_REF##*/}" >> $GITHUB_OUTPUT
-
-      - name: Build and push common image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: Dockerfile
-          build-args: |
-            OS_PATCH_RUN_ID=${{ github.run_id }}-${{ github.run_attempt }}
-          push: true
-          provenance: false
-          sbom: false
-          tags: |
-            jetcar/common_image:latest
-            jetcar/common_image:${{ github.run_number }}
-            jetcar/common_image:${{ steps.version.outputs.sha_short }}
-            jetcar/common_image:${{ steps.version.outputs.branch }}
-          cache-from: type=registry,ref=jetcar/common_image:latest
-          cache-to: type=inline
-
-      # Report-only: findings go to the Security tab and never block the deploy.
-      - name: Trivy scan common image
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: jetcar/common_image:${{ github.run_number }}
-          format: sarif
-          output: trivy-common-image.sarif
-          severity: CRITICAL,HIGH,MEDIUM
-          ignore-unfixed: true
-          exit-code: '0'
-
-      - name: Upload Trivy results to GitHub Security
-        if: always() && hashFiles('trivy-common-image.sarif') != ''
-        uses: github/codeql-action/upload-sarif@v4
-        with:
-          sarif_file: trivy-common-image.sarif
-          category: trivy-common-image
-
   build-and-push:
     runs-on: ubuntu-latest
-    needs: build-common
     strategy:
       matrix:
         include:
-          - name: webapp
-            dockerfile: WebApp/Dockerfile
-            image: jetcar/webapp
-          - name: passiwebapi
-            dockerfile: passiwebapi/Dockerfile
-            image: jetcar/passiwebapi
-          - name: openidc
-            dockerfile: OpenIDC/Dockerfile
-            image: jetcar/openidc
           - name: passi-rust
             dockerfile: backend-rust/Dockerfile
             image: jetcar/passi-rust

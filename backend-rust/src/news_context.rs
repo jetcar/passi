@@ -36,6 +36,12 @@ pub(crate) struct Config {
     csrf_cookie_name: String,
     admin_emails: String,
 }
+#[derive(Clone, Copy)]
+enum CsrfResponseShape {
+    Context,
+    SmartHome,
+    BoardGames,
+}
 pub(crate) struct NewsContext {
     keys: Arc<KeyRing>,
     csrf_name: String,
@@ -184,6 +190,24 @@ impl NewsContext {
         }
         token_string(&token, &mut position).is_some_and(|s| s.is_empty()) && position == token.len()
     }
+    pub(crate) fn csrf_cookie_digest(&self, headers: &HeaderMap) -> Option<String> {
+        let value = cookie(headers, &self.csrf_name)?;
+        if value.is_empty() {
+            return None;
+        }
+        Some(
+            Sha256::digest(value.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02X}"))
+                .collect(),
+        )
+    }
+    pub(crate) fn board_game_token_response(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<Response, &'static str> {
+        self.response_shape(headers, None, CsrfResponseShape::BoardGames)
+    }
     pub(crate) fn response(&self, headers: &HeaderMap) -> Result<Response, &'static str> {
         self.response_with_discovery(headers, None)
     }
@@ -192,19 +216,19 @@ impl NewsContext {
         headers: &HeaderMap,
         discovery: Option<&str>,
     ) -> Result<Response, &'static str> {
-        self.response_shape(headers, discovery, false)
+        self.response_shape(headers, discovery, CsrfResponseShape::Context)
     }
     pub(crate) fn smart_home_response(
         &self,
         headers: &HeaderMap,
     ) -> Result<Response, &'static str> {
-        self.response_shape(headers, None, true)
+        self.response_shape(headers, None, CsrfResponseShape::SmartHome)
     }
     fn response_shape(
         &self,
         headers: &HeaderMap,
         discovery: Option<&str>,
-        smart_home: bool,
+        shape: CsrfResponseShape,
     ) -> Result<Response, &'static str> {
         let now = Utc::now();
         let keys = self.keys.current();
@@ -250,12 +274,18 @@ impl NewsContext {
         }
         request.push(0); // Default additional-data provider emits the empty string.
         let token = keys.protect_payload(&request, &CSRF_PURPOSES, now)?;
-        let body = if smart_home {
-            serde_json::json!({"token":token})
-        } else if let Some(discovery) = discovery {
-            serde_json::json!({"csrfToken":token,"csrfHeaderName":"RequestVerificationToken","discoveryUrl":discovery})
-        } else {
-            serde_json::json!({"csrfToken":token,"csrfHeaderName":"RequestVerificationToken","isAdmin":is_admin})
+        let body = match shape {
+            CsrfResponseShape::SmartHome => serde_json::json!({"token":token}),
+            CsrfResponseShape::BoardGames => {
+                serde_json::json!({"csrfToken":token,"csrfHeaderName":"RequestVerificationToken"})
+            }
+            CsrfResponseShape::Context => {
+                if let Some(discovery) = discovery {
+                    serde_json::json!({"csrfToken":token,"csrfHeaderName":"RequestVerificationToken","discoveryUrl":discovery})
+                } else {
+                    serde_json::json!({"csrfToken":token,"csrfHeaderName":"RequestVerificationToken","isAdmin":is_admin})
+                }
+            }
         };
         let mut response = crate::http_format::json(StatusCode::OK, body, headers);
         response

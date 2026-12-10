@@ -80,6 +80,19 @@ async fn serve(State(state): State<Arc<WebAppStatic>>, request: Request, next: N
         return with_correlation(StatusCode::NOT_FOUND.into_response(), correlation);
     }
 
+    if raw_path.eq_ignore_ascii_case("/board-games") {
+        let mut location = "/board-games/".to_owned();
+        if let Some(query) = request.uri().query() {
+            location.push('?');
+            location.push_str(query);
+        }
+        let mut response = StatusCode::FOUND.into_response();
+        if let Ok(value) = HeaderValue::from_str(&location) {
+            response.headers_mut().insert(header::LOCATION, value);
+        }
+        return with_correlation(response, correlation);
+    }
+
     let trimmed = raw_path.strip_prefix('/').unwrap_or(raw_path);
     let Ok(decoded) = percent_encoding::percent_decode_str(trimmed).decode_utf8() else {
         return with_correlation(StatusCode::NOT_FOUND.into_response(), correlation);
@@ -173,14 +186,25 @@ pub(crate) async fn read_static(root: &Path, relative: &str) -> Option<(Vec<u8>,
         return None;
     }
     let candidate = root.join(relative).canonicalize().ok()?;
-    if !candidate.starts_with(root) || !candidate.is_file() {
+    if !candidate.starts_with(root) {
         return None;
     }
-    let bytes = tokio::task::spawn_blocking(move || std::fs::read(candidate))
+    let (file, resolved_relative) = if candidate.is_file() {
+        (candidate, relative.to_owned())
+    } else if candidate.is_dir() {
+        let index = candidate.join("index.html").canonicalize().ok()?;
+        if !index.starts_with(root) || !index.is_file() {
+            return None;
+        }
+        (index, format!("{relative}/index.html"))
+    } else {
+        return None;
+    };
+    let bytes = tokio::task::spawn_blocking(move || std::fs::read(file))
         .await
         .ok()?
         .ok()?;
-    Some((bytes, content_type(relative)))
+    Some((bytes, content_type(&resolved_relative)))
 }
 
 pub(crate) fn content_type(relative: &str) -> &'static str {
@@ -196,6 +220,10 @@ pub(crate) fn content_type(relative: &str) -> &'static str {
         Some("md") => "text/markdown; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("mp4") => "video/mp4",
+        Some("vtt") => "text/vtt; charset=utf-8",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("xml") => "application/xml; charset=utf-8",
         Some("ico") => "image/x-icon",
         Some("woff") => "font/woff",
         Some("woff2") => "font/woff2",
@@ -222,11 +250,18 @@ mod tests {
         let _cleanup = Cleanup(temp_root.clone());
         std::fs::create_dir_all(temp_root.join("assets")).unwrap();
         std::fs::create_dir_all(temp_root.join(".well-known")).unwrap();
+        std::fs::create_dir_all(temp_root.join("board-games/media")).unwrap();
         std::fs::write(
             temp_root.join("index.html"),
             "<!doctype html><html>Passi</html>",
         )
         .unwrap();
+        std::fs::write(
+            temp_root.join("board-games/index.html"),
+            "<!doctype html><html>Passi Table</html>",
+        )
+        .unwrap();
+        std::fs::write(temp_root.join("board-games/media/clip.mp4"), b"mp4").unwrap();
         std::fs::write(temp_root.join("assets/app.js"), "console.log('ok');").unwrap();
         std::fs::write(temp_root.join(".well-known/PRIVACY_POLICY.md"), "# Privacy").unwrap();
 
@@ -316,6 +351,7 @@ mod tests {
         }
 
         let status = app
+            .clone()
             .oneshot(
                 Request::builder()
                     .uri("/passiapi/api/status")
@@ -325,5 +361,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status.status(), StatusCode::OK);
+
+        let bg_redirect = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/board-games?lang=ru")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg_redirect.status(), StatusCode::FOUND);
+        assert_eq!(
+            bg_redirect.headers().get(header::LOCATION).unwrap(),
+            "/board-games/?lang=ru"
+        );
+
+        let bg_dir = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/board-games/")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg_dir.status(), StatusCode::OK);
+        assert_eq!(
+            to_bytes(bg_dir.into_body(), 4096).await.unwrap(),
+            &b"<!doctype html><html>Passi Table</html>"[..]
+        );
+
+        let bg_mp4 = app
+            .oneshot(
+                Request::builder()
+                    .uri("/board-games/media/clip.mp4")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(bg_mp4.status(), StatusCode::OK);
+        assert_eq!(
+            bg_mp4.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
     }
 }

@@ -1,4 +1,4 @@
-FROM haproxy:3.2.26-trixie
+FROM haproxy:3.2.27-trixie
 
 USER root
 RUN apt-get update \

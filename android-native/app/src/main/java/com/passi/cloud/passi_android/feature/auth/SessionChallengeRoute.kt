@@ -153,7 +153,7 @@ internal fun SessionChallengeScreen(
             .fillMaxSize()
             .background(Color(0xFFFAFAFA))
             .padding(16.dp),
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = Arrangement.Top,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(

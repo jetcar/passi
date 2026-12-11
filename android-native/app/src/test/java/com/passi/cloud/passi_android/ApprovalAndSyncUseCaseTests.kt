@@ -181,34 +181,31 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
     }
 
     @Test
-    fun sessionChallengeOffersThreeDistinctTwoDigitNumbersIncludingCorrectOne() = runViewModelTest {
+    fun sessionChallengeShowsCurrentCodeWithoutAutomaticallyAuthorizing() = runViewModelTest {
+        val authService = FakeAuthSessionService()
         val viewModel = SessionChallengeViewModel(
             pendingSessionStore = PendingSessionStore().apply { save(sampleSession(confirmationNumber = 42)) },
             accountsRepository = inMemoryAccountsRepository(),
-            authSessionService = FakeAuthSessionService(),
+            authSessionService = authService,
         )
 
         advanceUntilIdle()
 
-        val options = viewModel.uiState.value.numberOptions
-        assertThat(options).hasSize(3)
-        assertThat(options.toSet()).hasSize(3)
-        assertThat(options).contains(42)
-        assertThat(options.all { it in 10..99 }).isTrue()
+        assertThat(viewModel.uiState.value.session?.confirmationNumber).isEqualTo(42)
+        assertThat(authService.authorizedSessions).isEmpty()
     }
 
     @Test
-    fun sessionChallengeRejectsWrongNumber() = runViewModelTest {
+    fun numericApprovalCannotBypassLegacyColorChallenge() = runViewModelTest {
         val viewModel = SessionChallengeViewModel(
-            pendingSessionStore = PendingSessionStore().apply { save(sampleSession(confirmationNumber = 42)) },
+            pendingSessionStore = PendingSessionStore().apply { save(sampleSession(confirmationNumber = null)) },
             accountsRepository = inMemoryAccountsRepository(),
             authSessionService = FakeAuthSessionService(),
         )
         var anyFlowStarted = false
 
         advanceUntilIdle()
-        viewModel.onNumberSelected(
-            number = 17,
+        viewModel.onApprove(
             onRequirePin = { anyFlowStarted = true },
             onRequireBiometric = { anyFlowStarted = true },
             onAuthorized = { anyFlowStarted = true },
@@ -220,7 +217,7 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
     }
 
     @Test
-    fun sessionChallengeCorrectNumberRoutesPinAccountToPinFlow() = runViewModelTest {
+    fun sessionChallengeApproveRoutesPinAccountToPinFlow() = runViewModelTest {
         val accountsRepository = inMemoryAccountsRepository().also {
             it.updateAccount(it.getAccounts().first().copy(isConfirmed = true, pinLength = 4))
         }
@@ -232,7 +229,7 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
         var pinRequested = false
 
         advanceUntilIdle()
-        viewModel.onNumberSelected(number = 42, onRequirePin = { pinRequested = true }, onRequireBiometric = {}, onAuthorized = {})
+        viewModel.onApprove(onRequirePin = { pinRequested = true }, onRequireBiometric = {}, onAuthorized = {})
 
         assertThat(pinRequested).isTrue()
     }
@@ -247,12 +244,12 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
 
         advanceUntilIdle()
 
-        assertThat(viewModel.uiState.value.numberOptions).isEmpty()
+        assertThat(viewModel.uiState.value.session?.confirmationNumber).isNull()
         assertThat(viewModel.uiState.value.colorOptions).hasSize(3)
     }
 
     @Test
-    fun lockedPhoneMustBeUnlockedBeforeCorrectNumberProceeds() = runViewModelTest {
+    fun lockedPhoneMustBeUnlockedBeforeApprovalProceeds() = runViewModelTest {
         val accountsRepository = inMemoryAccountsRepository().also {
             it.updateAccount(it.getAccounts().first().copy(isConfirmed = true, pinLength = 4))
         }
@@ -265,7 +262,7 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
         var pinRequested = false
 
         advanceUntilIdle()
-        viewModel.onNumberSelected(number = 42, onRequirePin = { pinRequested = true }, onRequireBiometric = {}, onAuthorized = {})
+        viewModel.onApprove(onRequirePin = { pinRequested = true }, onRequireBiometric = {}, onAuthorized = {})
 
         assertThat(pinRequested).isFalse()
         assertThat(viewModel.uiState.value.unlockRequired).isTrue()
@@ -290,30 +287,67 @@ class ApprovalAndSyncUseCaseTests : CoroutineViewModelTest() {
         var authorized = false
 
         advanceUntilIdle()
-        viewModel.onNumberSelected(number = 42, onRequirePin = {}, onRequireBiometric = {}, onAuthorized = { authorized = true })
+        viewModel.onApprove(onRequirePin = {}, onRequireBiometric = {}, onAuthorized = { authorized = true })
         viewModel.onUnlockResult(unlocked = false)
         advanceUntilIdle()
 
         assertThat(authorized).isFalse()
+        assertThat(authService.authorizedSessions).isEmpty()
         assertThat(authService.lastAuthorizedPin).isNull()
         assertThat(viewModel.uiState.value.unlockRequired).isFalse()
         assertThat(viewModel.uiState.value.responseError).isEqualTo(UiText.Resource(R.string.error_unlock_to_approve))
     }
 
     @Test
-    fun wrongNumberOnLockedPhoneIsRejectedWithoutAskingToUnlock() = runViewModelTest {
+    fun cancelDuringUnlockPreventsLateApproval() = runViewModelTest {
+        val session = sampleSession(confirmationNumber = 42)
+        val sessionStore = PendingSessionStore().apply { save(session) }
+        val authService = FakeAuthSessionService()
         val viewModel = SessionChallengeViewModel(
-            pendingSessionStore = PendingSessionStore().apply { save(sampleSession(confirmationNumber = 42)) },
+            pendingSessionStore = sessionStore,
             accountsRepository = inMemoryAccountsRepository(),
-            authSessionService = FakeAuthSessionService(),
+            authSessionService = authService,
             isDeviceLocked = { true },
         )
+        var anyFlowStarted = false
 
         advanceUntilIdle()
-        viewModel.onNumberSelected(number = 17, onRequirePin = {}, onRequireBiometric = {}, onAuthorized = {})
+        viewModel.onApprove(
+            onRequirePin = { anyFlowStarted = true },
+            onRequireBiometric = { anyFlowStarted = true },
+            onAuthorized = { anyFlowStarted = true },
+        )
+        viewModel.cancel("No pending session") { }
+        viewModel.onUnlockResult(unlocked = true)
+        advanceUntilIdle()
 
+        assertThat(anyFlowStarted).isFalse()
+        assertThat(authService.authorizedSessions).isEmpty()
+        assertThat(authService.cancelledSessions).containsExactly(session)
+        assertThat(sessionStore.read()).isNull()
         assertThat(viewModel.uiState.value.unlockRequired).isFalse()
         assertThat(viewModel.uiState.value.isButtonEnabled).isFalse()
+    }
+
+    @Test
+    fun approvingCurrentCodeAuthorizesTheSamePendingSession() = runViewModelTest {
+        val session = sampleSession(confirmationNumber = 42)
+        val sessionStore = PendingSessionStore().apply { save(session) }
+        val authService = FakeAuthSessionService()
+        val viewModel = SessionChallengeViewModel(
+            pendingSessionStore = sessionStore,
+            accountsRepository = inMemoryAccountsRepository().also {
+                it.updateAccount(it.getAccounts().first().copy(pinLength = 0, hasFingerprint = false))
+            },
+            authSessionService = authService,
+        )
+        var authorized = false
+        advanceUntilIdle()
+        viewModel.onApprove(onRequirePin = {}, onRequireBiometric = {}, onAuthorized = { authorized = true })
+        advanceUntilIdle()
+        assertThat(authorized).isTrue()
+        assertThat(authService.authorizedSessions).containsExactly(session)
+        assertThat(sessionStore.read()).isNull()
     }
 
     @Test

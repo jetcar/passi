@@ -129,7 +129,8 @@
     <string name="biometric_none_enrolled">Selles seadmes pole biomeetrilisi andmeid registreeritud</string>
     <string name="biometric_authentication_unavailable">Biomeetriline autentimine pole saadaval</string>
     <string name="seconds_remaining">%1$d s</string>
-    <string name="tap_number_in_browser">Puuduta brauseris kuvatud numbrit</string>
+    <string name="compare_confirmation_number">Võrdle seda koodi brauseris kuvatava koodiga. Kui need ei ühti, tühista taotlus.</string>
+    <string name="approve_session">Kinnita</string>
     <string name="tap_matching_color">Puuduta sobivat värvi</string>
     <string name="biometric_current_certificate_confirmed">Praeguse sertifikaadi biomeetria kinnitatud</string>
     <string name="biometric_use_current_certificate">Kasuta praeguse sertifikaadi jaoks biomeetriat</string>

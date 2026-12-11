@@ -139,7 +139,8 @@
     <string name="biometric_authentication_unavailable">Biometric authentication is unavailable</string>
 
     <string name="seconds_remaining">%1$d s</string>
-    <string name="tap_number_in_browser">Tap the number shown in your browser</string>
+    <string name="compare_confirmation_number">Compare this code with the one in your browser. If they differ, cancel this request.</string>
+    <string name="approve_session">Approve</string>
     <string name="tap_matching_color">Tap the matching color</string>
     <string name="biometric_current_certificate_confirmed">Biometric confirmed for the current certificate</string>
     <string name="biometric_use_current_certificate">Use biometric for the current certificate</string>

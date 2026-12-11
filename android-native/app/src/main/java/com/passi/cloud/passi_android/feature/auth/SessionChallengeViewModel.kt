@@ -23,8 +23,6 @@ data class SessionChallengeUiState(
     val session: NotificationSession? = null,
     val account: Account? = null,
     val colorOptions: List<ConfirmationColor> = emptyList(),
-    /** 2-digit choices (correct + decoys); empty when the server sent no number and colors are used. */
-    val numberOptions: List<Int> = emptyList(),
     val responseError: UiText? = null,
     val colorError: UiText? = null,
     val isButtonEnabled: Boolean = false,
@@ -63,7 +61,6 @@ class SessionChallengeViewModel(
                         session = session,
                         account = account,
                         colorOptions = buildColorOptions(session.confirmationColor),
-                        numberOptions = session.confirmationNumber?.let(::buildNumberOptions).orEmpty(),
                         isButtonEnabled = true,
                     )
                 }
@@ -84,13 +81,12 @@ class SessionChallengeViewModel(
         onAuthorized = onAuthorized,
     )
 
-    fun onNumberSelected(
-        number: Int,
+    fun onApprove(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
     ) = onChallengeAnswered(
-        isCorrect = { it.confirmationNumber == number },
+        isCorrect = { it.confirmationNumber != null },
         errorMessage = UiText.Resource(R.string.error_invalid_confirmation_number),
         onRequirePin = onRequirePin,
         onRequireBiometric = onRequireBiometric,
@@ -104,6 +100,7 @@ class SessionChallengeViewModel(
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
     ) {
+        if (_uiState.value.isLoading || _uiState.value.unlockRequired) return
         val session = _uiState.value.session
         if (session == null) {
             _uiState.value = _uiState.value.copy(
@@ -119,6 +116,8 @@ class SessionChallengeViewModel(
             )
             return
         }
+
+        if (!_uiState.value.isButtonEnabled) return
 
         if (!isCorrect(session)) {
             _uiState.value = _uiState.value.copy(
@@ -210,19 +209,16 @@ class SessionChallengeViewModel(
             return
         }
 
+        continueAfterUnlock = null
+        _uiState.value = _uiState.value.copy(
+            isLoading = true, responseError = null, isButtonEnabled = false, unlockRequired = false,
+        )
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, responseError = null)
             val cancelResult = authSessionService.cancel(session)
             pendingSessionStore.clear()
             _uiState.value = _uiState.value.copy(isLoading = false)
             onCancelled(cancelResult.exceptionOrNull()?.message)
         }
-    }
-
-    private fun buildNumberOptions(correctNumber: Int): List<Int> {
-        val decoys = (10..99).filterNot { it == correctNumber }.shuffled().take(2).toMutableList()
-        decoys.add((0..2).random(), correctNumber)
-        return decoys
     }
 
     private fun buildColorOptions(correctColor: ConfirmationColor): List<ConfirmationColor> {

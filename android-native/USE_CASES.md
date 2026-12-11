@@ -139,14 +139,15 @@ The user enters the approval flow for a session that is waiting for authorizatio
 Expected behavior:
 - Load the pending session for the correct account.
 - Show requester information and return host.
-- Show a three-color challenge that includes the expected confirmation color.
+- Show the current confirmation code when supplied. The user compares it with the browser and cancels if it differs.
+- When the server omits the code, show the legacy color challenge.
 
 ### 15. Approve A Session With A Device-Held Key
 
 The user has a new or migrated account protected by the device screen lock.
 
 Expected behavior:
-- Choose the correct confirmation color.
+- For a supplied code, explicitly tap Approve after comparing it with the browser; cancel if it differs. For a legacy color challenge, choose the correct color.
 - Authorize the initialized signing operation using strong biometrics or device credential.
 - Sign the backend random string with the device-held key; cancellation produces no signature.
 - Send the signed hash and certificate thumbprint to the authorize endpoint.
@@ -156,7 +157,7 @@ Expected behavior:
 An unmigrated account retains its existing exportable PIN-protected credential. This compatibility mode remains vulnerable to offline guessing of copied PKCS#12 data. New accounts cannot select it.
 
 Expected behavior:
-- Choose the correct confirmation color.
+- For a supplied code, explicitly tap Approve after comparing it with the browser; cancel if it differs. For a legacy color challenge, choose the correct color.
 - Enter the account PIN.
 - Sign the backend random string with the PIN-protected certificate.
 - Send the authorization response to the backend.
@@ -166,7 +167,7 @@ Expected behavior:
 An unmigrated account may retain a previously enabled biometric copy. New accounts never create one; migrate to bind approval cryptographically to signing.
 
 Expected behavior:
-- Choose the correct confirmation color.
+- For a supplied code, explicitly tap Approve after comparing it with the browser; cancel if it differs. For a legacy color challenge, choose the correct color.
 - Confirm a biometric prompt instead of entering the PIN when allowed.
 - Use the locally stored biometric certificate copy to sign the backend random string.
 - Send the authorization response to the backend.

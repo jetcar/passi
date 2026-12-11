@@ -2,7 +2,6 @@ package com.passi.cloud.passi_android.feature.auth
 
 import android.app.Activity
 import android.app.KeyguardManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -119,9 +118,8 @@ fun SessionChallengeRoute(
                 onAuthorized = onAuthorized,
             )
         },
-        onNumberSelected = { number ->
-            viewModel.onNumberSelected(
-                number = number,
+        onApprove = {
+            viewModel.onApprove(
                 onRequirePin = onRequirePin,
                 onRequireBiometric = launchBiometricPrompt,
                 onAuthorized = onAuthorized,
@@ -137,10 +135,10 @@ internal fun SessionChallengeScreen(
     timeLeftSeconds: Long,
     onColorSelected: (ConfirmationColor) -> Unit,
     onCancel: () -> Unit,
-    onNumberSelected: (Int) -> Unit = {},
+    onApprove: () -> Unit = {},
 ) {
-    // Numbers are accessible for colorblind users; colors remain only for servers that don't send a number.
-    val useNumbers = uiState.numberOptions.isNotEmpty()
+    // Older servers omit the number and continue to use the color challenge.
+    val confirmationNumber = uiState.session?.confirmationNumber
 
     Column(
         modifier = Modifier
@@ -203,25 +201,20 @@ internal fun SessionChallengeScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
+            if (confirmationNumber != null) {
+                Text(
+                    text = confirmationNumber.toString(),
+                    color = Color.Black,
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().testTag("session-code"),
+                )
+            } else Row(
                 horizontalArrangement = Arrangement.spacedBy(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (useNumbers) uiState.numberOptions.forEach { number ->
-                    Button(
-                        onClick = { onNumberSelected(number) },
-                        enabled = uiState.isButtonEnabled && !uiState.isLoading,
-                        modifier = Modifier
-                            .testTag("session-number-$number")
-                            .size(76.dp),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                        border = BorderStroke(2.dp, Color.Black),
-                        contentPadding = PaddingValues(0.dp),
-                    ) {
-                        Text(text = number.toString(), fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                    }
-                } else uiState.colorOptions.forEach { color ->
+                uiState.colorOptions.forEach { color ->
                     Button(
                         onClick = { onColorSelected(color) },
                         enabled = uiState.isButtonEnabled && !uiState.isLoading,
@@ -242,21 +235,28 @@ internal fun SessionChallengeScreen(
             Spacer(modifier = Modifier.height(12.dp))
 
             Text(
-                text = stringResource(
-                    if (useNumbers) R.string.tap_number_in_browser else R.string.tap_matching_color,
-                ),
+                text = stringResource(if (confirmationNumber != null) R.string.compare_confirmation_number else R.string.tap_matching_color),
                 color = Color.Black.copy(alpha = 0.75f),
                 fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            if (confirmationNumber != null) Button(
+                onClick = onApprove,
+                enabled = uiState.isButtonEnabled && !uiState.isLoading && !uiState.unlockRequired && timeLeftSeconds > 0,
+                modifier = Modifier.fillMaxWidth().testTag("session-approve"),
+                shape = RoundedCornerShape(100.dp),
+            ) {
+                Text(stringResource(R.string.approve_session))
+            }
+
             Button(
                 onClick = onCancel,
                 enabled = !uiState.isLoading,
                 shape = RoundedCornerShape(100.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().testTag("session-cancel"),
             ) {
                 Text(stringResource(R.string.cancel))
             }

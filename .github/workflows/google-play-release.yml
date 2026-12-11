@@ -27,6 +27,11 @@ on:
         description: Visible app version, for example 1.54
         required: true
         type: string
+      prepare_device_apk:
+        description: Prepare a production-signed APK in a new draft-only device-check track
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write # push the android-v<version> release tag
@@ -46,6 +51,16 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Validate device APK preparation
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        env:
+          RELEASE_STATUS: ${{ inputs.release_status }}
+        run: |
+          if ($env:RELEASE_STATUS -ne 'draft') {
+            throw 'Device APK preparation requires release_status=draft.'
+          }
+
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -56,12 +71,20 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Remove local Android SDK override for CI
+        if: ${{ !inputs.prepare_device_apk }}
         shell: pwsh
         run: |
           $localProps = Join-Path $env:GITHUB_WORKSPACE 'android-native\local.properties'
           if (Test-Path $localProps) {
             Remove-Item $localProps -Force
           }
+
+      - name: Configure CI SDK for device APK preparation
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        run: |
+          $sdkPath = $env:ANDROID_HOME.Replace('\', '/')
+          "sdk.dir=$sdkPath" | Set-Content android-native/local.properties -Encoding utf8
 
       - name: Materialize Android keystore
         shell: pwsh
@@ -129,6 +152,7 @@ jobs:
           "path=$($bundle.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload to Google Play
+        if: ${{ !inputs.prepare_device_apk }}
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
@@ -139,7 +163,50 @@ jobs:
           track: ${{ inputs.track }}
           status: ${{ inputs.release_status }}
 
+      - name: Setup Python for device APK preparation
+        if: inputs.prepare_device_apk
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install device APK helper dependencies and run checks
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s scripts/android -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare and verify production-signed device APK
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          BUNDLE_PATH: ${{ steps.aab.outputs.path }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+        run: |
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/lib/apksigner.jar'
+          python scripts/android/prepare_device_apk.py `
+            --bundle "$env:BUNDLE_PATH" `
+            --version-code "$env:PASSI_ANDROID_VERSION_CODE" `
+            --release-status "$env:RELEASE_STATUS" `
+            --output "$env:RUNNER_TEMP/passi-device-apk" `
+            --apksigner "$apksigner"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified device APK
+        if: inputs.prepare_device_apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: Passi-${{ inputs.display_version }}-device-apk
+          path: |
+            ${{ runner.temp }}/passi-device-apk/Passi-device.apk
+            ${{ runner.temp }}/passi-device-apk/metadata.json
+          if-no-files-found: error
+
       - name: Tag release
+        if: ${{ !inputs.prepare_device_apk }}
         shell: pwsh
         env:
           DISPLAY_VERSION: ${{ inputs.display_version }}

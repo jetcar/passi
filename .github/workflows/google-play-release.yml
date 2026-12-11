@@ -32,6 +32,11 @@ on:
         required: false
         default: false
         type: boolean
+      download_version_code:
+        description: Download an already uploaded version only (no build, upload or release changes)
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: write # push the android-v<version> release tag
@@ -42,6 +47,7 @@ concurrency:
 
 jobs:
   release-android:
+    if: inputs.download_version_code == ''
     runs-on: windows-latest
     env:
       ANDROID_NATIVE_DIR: android-native
@@ -201,7 +207,8 @@ jobs:
         with:
           name: Passi-${{ inputs.display_version }}-device-apk
           path: |
-            ${{ runner.temp }}/passi-device-apk/Passi-device.apk
+            ${{ runner.temp }}/passi-device-apk/*.apk
+            ${{ runner.temp }}/passi-device-apk/toc.json
             ${{ runner.temp }}/passi-device-apk/metadata.json
           if-no-files-found: error
 
@@ -216,3 +223,67 @@ jobs:
           git tag $tag
           git push origin $tag
           if ($LASTEXITCODE -ne 0) { Write-Warning "Could not push tag $tag (it may already exist)"; exit 0 }
+
+  download-device-apk:
+    if: inputs.download_version_code != ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate existing APK download
+        shell: pwsh
+        env:
+          PREPARE_DEVICE_APK: ${{ inputs.prepare_device_apk }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+          VERSION_CODE: ${{ inputs.download_version_code }}
+        run: |
+          if ($env:PREPARE_DEVICE_APK -ne 'true' -or $env:RELEASE_STATUS -ne 'draft' -or $env:VERSION_CODE -notmatch '^\d+$') {
+            throw 'Existing APK download requires prepare_device_apk=true, release_status=draft and a numeric version code.'
+          }
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install helper dependencies and run checks
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s scripts/android -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and verify existing production-signed APKs
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ inputs.download_version_code }}
+        run: |
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/lib/apksigner.jar'
+          python scripts/android/prepare_device_apk.py `
+            --download-only `
+            --version-code "$env:VERSION_CODE" `
+            --release-status draft `
+            --output "$env:RUNNER_TEMP/passi-device-apk" `
+            --apksigner "$apksigner"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified device APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Passi-${{ inputs.display_version }}-device-apk
+          path: |
+            ${{ runner.temp }}/passi-device-apk/*.apk
+            ${{ runner.temp }}/passi-device-apk/toc.json
+            ${{ runner.temp }}/passi-device-apk/metadata.json
+          if-no-files-found: error

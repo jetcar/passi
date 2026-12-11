@@ -1,6 +1,11 @@
+import base64
+import hashlib
 import io
+import json
+from pathlib import Path
+import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import MagicMock, Mock, patch
 
 import prepare_device_apk as subject
@@ -125,6 +130,158 @@ class PrepareDeviceApkTests(unittest.TestCase):
             subject.main(["--bundle", "app.aab", "--version-code", "1033", "--release-status", "completed",
                           "--output", "out", "--apksigner", "apksigner.jar"])
         self.assertEqual(caught.exception.code, 2)
+
+    def split_group(self, ids=("base", "arm64")):
+        return {"certificateSha256Hash": subject.EXPECTED_CERT,
+                "generatedSplitApks": [{"downloadId": value} for value in ids],
+                "targetingInfo": {"packageName": subject.PACKAGE, "variant": [
+                    {"apkSet": [{"apkDescription": [{"path": value + ".apk"} for value in ids]}]}]}}
+
+    def valid_signature(self):
+        return Mock(returncode=0, stdout=f"Signer #1 certificate SHA-256 digest: {subject.EXPECTED_CERT}\n")
+
+    def test_hash_normalization_accepts_complete_hex_colon_hex_and_base64_only(self):
+        expected = subject.EXPECTED_CERT
+        for value in (expected, expected.upper(), ":".join(expected[i:i + 2].upper() for i in range(0, 64, 2)),
+                      base64.b64encode(bytes.fromhex(expected)).decode()):
+            with self.subTest(value=value):
+                self.assertEqual(subject.normalize_certificate(value), expected)
+        for value in (None, "SECRET_TOKEN", expected[:-1], expected + "00", " " + expected,
+                      base64.b64encode(b"short").decode(), base64.b64encode(b"x" * 33).decode()):
+            with self.subTest(value=value):
+                self.assertIsNone(subject.normalize_certificate(value))
+
+    def test_current_key_universal_preferred_over_splits_and_other_keys(self):
+        group = self.split_group()
+        universal = {"certificateSha256Hash": base64.b64encode(bytes.fromhex(subject.EXPECTED_CERT)).decode(),
+                     "generatedUniversalApk": {"downloadId": "universal"}}
+        self.session.request.return_value = response({"generatedApks": [
+            {"certificateSha256Hash": "0" * 64, "generatedUniversalApk": {"downloadId": "wrong"}},
+            group, universal]})
+        with redirect_stdout(io.StringIO()):
+            selected = subject.wait_for_generated(self.session, 1033, attempts=1)
+        self.assertEqual(selected, {"kind": "universal", "downloadIds": ["universal"]})
+
+    def test_wrong_key_fails_immediately_with_sanitized_counts(self):
+        self.session.request.return_value = response({"generatedApks": [
+            {"certificateSha256Hash": "SECRET_CERT", "generatedUniversalApk": {"downloadId": "SECRET_ID"}},
+            {"certificateSha256Hash": "0" * 64, "generatedSplitApks": [{"downloadId": "SECRET_ID"}]}]})
+        output, sleep = io.StringIO(), Mock()
+        with redirect_stdout(output), self.assertRaisesRegex(subject.PreparationError, "No usable APKs"):
+            subject.wait_for_generated(self.session, 1033, attempts=1, sleep=sleep)
+        self.assertEqual(self.session.request.call_count, 1)
+        sleep.assert_not_called()
+        self.assertNotIn("SECRET", output.getvalue())
+        self.assertIn('"signingKeys": 2', output.getvalue())
+        self.assertIn("0" * 64, output.getvalue())
+
+    def test_split_ids_and_targeting_paths_cannot_escape_directory(self):
+        for value in ("../escape", r"..\escape", "a/b", "C:escape", "%2e%2e", "CON", "lpt1", "a\nsecret"):
+            with self.subTest(value=value), self.assertRaisesRegex(subject.PreparationError, "Unsafe"):
+                subject.split_selection(self.split_group((value,)))
+        for path in ("../base.apk", r"..\base.apk", "/base.apk", "missing.apk"):
+            group = self.split_group()
+            group["targetingInfo"]["variant"][0]["apkSet"][0]["apkDescription"][0]["path"] = path
+            with self.subTest(path=path), self.assertRaisesRegex(subject.PreparationError, "unsafe or unavailable"):
+                subject.split_selection(group)
+
+    def test_split_selection_requires_usable_targeting(self):
+        for targeting in (None, {}, {"packageName": "wrong", "variant": [{}]},
+                          {"packageName": subject.PACKAGE, "variant": [{}]}):
+            group = self.split_group()
+            group["targetingInfo"] = targeting
+            with self.subTest(targeting=targeting), self.assertRaises(subject.PreparationError):
+                subject.split_selection(group)
+
+    def test_split_downloads_verify_every_apk_before_toc_and_metadata(self):
+        group = self.split_group()
+        self.session.request.return_value = response()
+        self.session.request.return_value.iter_content.return_value = [b"apk"]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+
+            def verify(command, **kwargs):
+                self.assertFalse((output / "toc.json").exists())
+                self.assertFalse((output / "metadata.json").exists())
+                self.assertIn("--min-sdk-version", command)
+                self.assertIn("--max-sdk-version", command)
+                self.assertEqual(command[command.index("--min-sdk-version") + 1], "36")
+                self.assertEqual(command[command.index("--max-sdk-version") + 1], "36")
+                return self.valid_signature()
+
+            with patch.object(subject.subprocess, "run", side_effect=verify) as signer:
+                subject.download_selection_and_verify(self.session, subject.split_selection(group), 1033, output, "apksigner.jar")
+            self.assertEqual(signer.call_count, 2)
+            self.assertEqual(json.loads((output / "toc.json").read_text()), group["targetingInfo"])
+            metadata = json.loads((output / "metadata.json").read_text())
+            self.assertEqual(metadata["kind"], "splits")
+            self.assertEqual(metadata["apks"], [{"file": name + ".apk", "sha256": hashlib.sha256(b"apk").hexdigest()}
+                                                for name in ("base", "arm64")])
+            self.assertEqual({call.args[0] for call in self.session.request.call_args_list}, {"GET"})
+
+    def test_one_wrong_split_signature_prevents_success_artifacts(self):
+        self.session.request.return_value = response()
+        self.session.request.return_value.iter_content.return_value = [b"apk"]
+        wrong = Mock(returncode=0, stdout=f"Signer #1 certificate SHA-256 digest: {'0' * 64}\n")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(subject.subprocess, "run", side_effect=[self.valid_signature(), wrong]) as signer:
+            output = Path(directory)
+            with self.assertRaisesRegex(subject.PreparationError, "signature verification failed"):
+                subject.download_selection_and_verify(self.session, subject.split_selection(self.split_group()),
+                                                      1033, output, "apksigner.jar")
+            self.assertEqual(signer.call_count, 2)
+            self.assertFalse((output / "toc.json").exists())
+            self.assertFalse((output / "metadata.json").exists())
+
+    def test_existing_apk_is_not_overwritten(self):
+        self.session.request.return_value = response()
+        self.session.request.return_value.iter_content.return_value = [b"apk"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(subject.subprocess, "run") as signer:
+            output = Path(directory)
+            apk = output / "Passi-device.apk"
+            apk.write_bytes(b"preserved")
+            with self.assertRaises(FileExistsError):
+                subject.download_and_verify(self.session, "id", 1033, output, "apksigner.jar")
+            self.assertEqual(apk.read_bytes(), b"preserved")
+            signer.assert_not_called()
+            self.assertFalse((output / "metadata.json").exists())
+
+    def test_download_only_without_bundle_never_mutates_play(self):
+        group = self.split_group()
+        apk_response = response()
+        apk_response.iter_content.return_value = [b"apk"]
+        self.session.request.side_effect = [response({"generatedApks": [group]}), apk_response, apk_response]
+        authorized = MagicMock()
+        authorized.return_value.__enter__.return_value = self.session
+        modules = {"google.oauth2": Mock(service_account=Mock()),
+                   "google.auth.transport.requests": Mock(AuthorizedSession=authorized)}
+        with tempfile.TemporaryDirectory() as directory, patch.dict("sys.modules", modules), \
+                patch.dict(subject.os.environ, {"GOOGLE_PLAY_SERVICE_ACCOUNT_JSON": "{}"}), \
+                patch.object(subject, "commit_draft") as commit, \
+                patch.object(subject.subprocess, "run", return_value=self.valid_signature()), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            apksigner = root / "apksigner.jar"
+            apksigner.touch()
+            result = subject.main(["--download-only", "--version-code", "1033", "--release-status", "draft",
+                                   "--output", str(root / "out"), "--apksigner", str(apksigner)])
+            self.assertEqual(result, 0)
+            commit.assert_not_called()
+            self.assertEqual(self.session.request.call_count, 3)
+            self.assertEqual({call.args[0] for call in self.session.request.call_args_list}, {"GET"})
+            self.assertTrue(all("/generatedApks/1033" in call.args[1] for call in self.session.request.call_args_list))
+            self.assertTrue((root / "out" / "metadata.json").exists())
+
+    def test_mutation_mode_still_requires_bundle(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(subject, "commit_draft") as commit, \
+                redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            apksigner = root / "apksigner.jar"
+            apksigner.touch()
+            result = subject.main(["--version-code", "1033", "--release-status", "draft",
+                                   "--output", str(root / "out"), "--apksigner", str(apksigner)])
+            self.assertEqual(result, 1)
+            commit.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
-"""Prepare a Play-signed APK in a new draft-only track, without a rollout.
+"""Prepare Play-signed APKs from a new draft, or download an existing draft's APKs.
 
 API contract: https://developers.google.com/android-publisher/download-apks
 Credentials stay in memory; error output deliberately excludes HTTP bodies/tokens.
 """
 
 import argparse
+import base64
+import binascii
 import hashlib
 import json
 import os
@@ -75,7 +77,70 @@ def commit_draft(session, bundle, version_code):
             params={"changesInReviewBehavior": "ERROR_IF_IN_REVIEW"})
 
 
-def wait_for_universal(session, version_code, *, attempts=40, sleep=time.sleep):
+def normalize_certificate(value):
+    """Accept only complete SHA-256 values; never echo an unrecognized input."""
+    if not isinstance(value, str):
+        return None
+    if re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        return value.lower()
+    if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){31}[0-9a-fA-F]{2}", value):
+        return value.replace(":", "").lower()
+    try:
+        decoded = base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return None
+    return decoded.hex() if len(decoded) == 32 else None
+
+
+def generated_diagnostic(groups):
+    # Public certificate digests and counts only: no IDs, targeting, or raw response.
+    return json.dumps({"signingKeys": len(groups), "groups": [
+        {"certificateSha256": normalize_certificate(group.get("certificateSha256Hash")) or "invalid",
+         "universal": int(bool(group.get("generatedUniversalApk", {}).get("downloadId"))),
+         "splits": len(group.get("generatedSplitApks", [])),
+         "standalone": len(group.get("generatedStandaloneApks", [])),
+         "assetSlices": len(group.get("generatedAssetPackSlices", []))}
+        for group in groups]}, sort_keys=True)
+
+
+def safe_download_id(download_id):
+    # These IDs become filenames, including on Windows when the artifact is extracted.
+    if not isinstance(download_id, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.=-]{0,199}", download_id) \
+            or ".." in download_id or re.fullmatch(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?", download_id, re.I):
+        raise PreparationError("Unsafe generated APK download identifier; no files downloaded.")
+    return download_id
+
+
+def split_selection(group):
+    targeting = group.get("targetingInfo")
+    if not isinstance(targeting, dict) or targeting.get("packageName") != PACKAGE or not targeting.get("variant"):
+        raise PreparationError("Split APK targeting information is missing or invalid.")
+    # Download the complete key-specific set, including files referenced by the toc.
+    items = group.get("generatedSplitApks", []) + group.get("generatedStandaloneApks", []) + group.get("generatedAssetPackSlices", [])
+    ids = list(dict.fromkeys(safe_download_id(item.get("downloadId")) for item in items))
+    filenames = {download_id + ".apk" for download_id in ids}
+    paths = []
+
+    def check_paths(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key == "path":
+                    if not isinstance(child, str) or child not in filenames:
+                        raise PreparationError("Split APK targeting references an unsafe or unavailable APK path.")
+                    paths.append(child)
+                else:
+                    check_paths(child)
+        elif isinstance(value, list):
+            for child in value:
+                check_paths(child)
+
+    check_paths(targeting)
+    if not paths:
+        raise PreparationError("Split APK targeting contains no APK paths.")
+    return {"kind": "splits", "downloadIds": ids, "targetingInfo": targeting}
+
+
+def wait_for_generated(session, version_code, *, attempts=40, sleep=time.sleep, allow_splits=True):
     url = f"{API}/{PACKAGE}/generatedApks/{version_code}"
     for attempt in range(attempts):
         try:
@@ -84,30 +149,42 @@ def wait_for_universal(session, version_code, *, attempts=40, sleep=time.sleep):
             raise PreparationError("Read generated APKs: request failed; draft remains saved.") from None
         if response.status_code == 200:
             groups = response.json().get("generatedApks", [])
+            print("Generated APKs: " + generated_diagnostic(groups))
             for group in groups:
-                if group.get("certificateSha256Hash", "").lower() == EXPECTED_CERT:
+                if normalize_certificate(group.get("certificateSha256Hash")) == EXPECTED_CERT:
                     download_id = group.get("generatedUniversalApk", {}).get("downloadId")
                     if download_id:
-                        return download_id
+                        return {"kind": "universal", "downloadIds": [safe_download_id(download_id)]}
+            if allow_splits:
+                for group in groups:
+                    if normalize_certificate(group.get("certificateSha256Hash")) == EXPECTED_CERT and group.get("generatedSplitApks"):
+                        return split_selection(group)
             # APK generation can finish asynchronously, including for a rotated key.
-        elif response.status_code not in (404, 409, 429, 500, 502, 503, 504):
+        elif response.status_code not in (404, 409, 429, 500, 502, 503, 504) or attempt + 1 == attempts:
             raise PreparationError(f"Read generated APKs: HTTP {response.status_code}; draft remains saved.")
         if attempt + 1 < attempts:
             sleep(15)
-    raise PreparationError("No universal APK for the expected production certificate; draft remains saved.")
+    kind = "usable APKs" if allow_splits else "universal APK"
+    raise PreparationError(f"No {kind} for the expected production certificate; draft remains saved.")
 
 
-def download_and_verify(session, download_id, version_code, output, apksigner):
+def wait_for_universal(session, version_code, *, attempts=40, sleep=time.sleep):
+    """Compatibility wrapper for callers requiring a universal APK."""
+    return wait_for_generated(session, version_code, attempts=attempts, sleep=sleep, allow_splits=False)["downloadIds"][0]
+
+
+def download_one_and_verify(session, download_id, version_code, apk, apksigner):
     url = f"{API}/{PACKAGE}/generatedApks/{version_code}/downloads/{quote(download_id, safe='')}:download"
     response = request(session, "GET", url, operation="Download APK", params={"alt": "media"}, stream=True)
-    apk = output / "Passi-device.apk"
     digest = hashlib.sha256()
-    with apk.open("xb") as destination:
-        for chunk in response.iter_content(chunk_size=1024 * 1024):
-            if chunk:
-                destination.write(chunk)
-                digest.update(chunk)
-    response.close()
+    try:
+        with apk.open("xb") as destination:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    destination.write(chunk)
+                    digest.update(chunk)
+    finally:
+        response.close()
     verification = subprocess.run(
         ["java", "-jar", str(apksigner), "verify", "--print-certs", "--min-sdk-version", "36",
          "--max-sdk-version", "36", str(apk)], capture_output=True, text=True, timeout=120, check=False,
@@ -123,23 +200,47 @@ def download_and_verify(session, download_id, version_code, output, apksigner):
             signer_hashes.append(match[1].lower())
     if verification.returncode != 0 or signer_hashes != [EXPECTED_CERT]:
         raise PreparationError("Downloaded APK signature verification failed; do not install this APK.")
+    return digest.hexdigest()
+
+
+def download_selection_and_verify(session, selection, version_code, output, apksigner):
+    artifacts = []
+    for download_id in selection["downloadIds"]:
+        filename = safe_download_id(download_id) + ".apk" if selection["kind"] == "splits" else "Passi-device.apk"
+        digest = download_one_and_verify(session, download_id, version_code, output / filename, apksigner)
+        artifacts.append({"file": filename, "sha256": digest})
+    # Neither the bundletool toc nor the success metadata exists until every APK passes.
+    if selection["kind"] == "splits":
+        with (output / "toc.json").open("x", encoding="utf-8") as destination:
+            json.dump(selection["targetingInfo"], destination, indent=2)
     metadata = {"packageName": PACKAGE, "versionCode": version_code, "track": TRACK,
-                "status": "draft", "certificateSha256": EXPECTED_CERT, "apkSha256": digest.hexdigest()}
+                "status": "draft", "certificateSha256": EXPECTED_CERT,
+                "kind": selection["kind"], "apks": artifacts}
+    if selection["kind"] == "universal":
+        metadata["apkSha256"] = artifacts[0]["sha256"]
     with (output / "metadata.json").open("x", encoding="utf-8") as destination:
         json.dump(metadata, destination, indent=2)
 
 
+def download_and_verify(session, download_id, version_code, output, apksigner):
+    download_selection_and_verify(session, {"kind": "universal", "downloadIds": [download_id]},
+                                  version_code, output, apksigner)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bundle", type=Path, required=True)
+    parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--download-only", action="store_true", help="Only GET generated APKs for an already saved draft.")
     parser.add_argument("--version-code", type=int, required=True)
     parser.add_argument("--release-status", required=True, choices=["draft"])
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--apksigner", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.version_code <= 1032 or not args.bundle.is_file() or not args.apksigner.is_file():
-            raise PreparationError("Require a new version above 1032, an existing bundle and apksigner.jar.")
+        if args.version_code <= 1032 or not args.apksigner.is_file():
+            raise PreparationError("Require a version above 1032 and an existing apksigner.jar.")
+        if not args.download_only and (args.bundle is None or not args.bundle.is_file()):
+            raise PreparationError("Creating a new draft requires an existing bundle.")
         args.output.mkdir(parents=True, exist_ok=True)
         if any(args.output.iterdir()):
             raise PreparationError("Output directory is not empty; existing artifacts will not be overwritten.")
@@ -150,10 +251,11 @@ def main(argv=None):
         credentials = service_account.Credentials.from_service_account_info(
             info, scopes=["https://www.googleapis.com/auth/androidpublisher"])
         with AuthorizedSession(credentials) as session:
-            commit_draft(session, args.bundle, args.version_code)
-            download_id = wait_for_universal(session, args.version_code)
-            download_and_verify(session, download_id, args.version_code, args.output, args.apksigner)
-        print(f"Verified production-signed APK prepared; version {args.version_code}; track remains draft.")
+            if not args.download_only:
+                commit_draft(session, args.bundle, args.version_code)
+            selection = wait_for_generated(session, args.version_code, attempts=1 if args.download_only else 40)
+            download_selection_and_verify(session, selection, args.version_code, args.output, args.apksigner)
+        print(f"Verified production-signed APKs prepared; version {args.version_code}; track remains draft.")
         return 0
     except PreparationError as error:
         print(str(error), file=sys.stderr)

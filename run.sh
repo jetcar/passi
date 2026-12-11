@@ -33,15 +33,8 @@ if [ "$redis_aof" = "no" ]; then
 	done
 fi
 
-containers_running=$(docker ps -q)
-if [ -n "$containers_running" ]; then
-	run_privileged docker stop $containers_running
-fi
-
-containers_all=$(docker ps -a -q)
-if [ -n "$containers_all" ]; then
-	run_privileged docker rm $containers_all
-fi
+# Only this Compose project's services are managed below. External stacks such
+# as Codex Mobile and Finance must remain running during Passi deployment.
 
 # Pull latest images even if tags are the same
 compose_files=(-f docker-compose.yml)

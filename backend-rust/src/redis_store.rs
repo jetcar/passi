@@ -38,13 +38,20 @@ impl From<serde_json::Error> for StoreError {
 
 #[derive(Clone)]
 pub struct RedisStore {
-    connection: redis::aio::MultiplexedConnection,
+    connection: redis::aio::ConnectionManager,
 }
 
 impl RedisStore {
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
         let client = redis::Client::open(url)?;
-        let connection = client.get_multiplexed_async_connection().await?;
+        // ConnectionManager returns the failed command unchanged and reconnects
+        // for subsequent calls; it never replays an ambiguous consume/write.
+        // https://docs.rs/redis/1.8.3/redis/aio/struct.ConnectionManager.html
+        let config = redis::aio::ConnectionManagerConfig::new()
+            .set_number_of_retries(0)
+            .set_connection_timeout(Some(Duration::from_secs(5)))
+            .set_response_timeout(Some(Duration::from_secs(5)));
+        let connection = client.get_connection_manager_with_config(config).await?;
         Ok(Self { connection })
     }
 

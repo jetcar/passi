@@ -182,4 +182,24 @@ public sealed class McpWriteHttpContractTests
         Assert.That(JsonNode.Parse(Text(result))!.AsObject()["slug"]!.GetValue<string>(), Is.EqualTo("mcp-write-secondary"));
         await Cleanup("mcp-write-secondary");
     }
+    [Test] public async Task InvalidArgumentTypesNeverMutate()
+    {
+        var snapshot = await env.Snapshot();
+        var cases = new[] {
+            ("create_post", "{\"title\":\"Invalid binding\",\"body_markdown\":42}"),
+            ("create_post", "{\"title\":\"Invalid binding\"}"),
+            ("create_post", "{\"title\":\"Invalid binding\",\"body_markdown\":\"b\",\"publish\":\"yes\"}"),
+            ("create_post", "{\"title\":\"Invalid binding\",\"body_markdown\":\"b\",\"summary\":{}}"),
+            ("update_post", "{\"slug\":\"missing-owned-post\",\"body_markdown\":[]}"),
+            ("delete_post", "{\"slug\":42}")
+        };
+        foreach (var (tool, arguments) in cases)
+        {
+            var result = await Call(tool, JsonNode.Parse(arguments)!);
+            Assert.That(result.ToJsonString(), Is.EqualTo(new JsonObject { ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = $"An error occurred invoking '{tool}'." }), ["isError"] = true }.ToJsonString()));
+            Assert.That(result["isError"]?.GetValue<bool>(), Is.True);
+            Assert.That(await env.Snapshot(), Is.EqualTo(snapshot));
+        }
+    }
+
 }

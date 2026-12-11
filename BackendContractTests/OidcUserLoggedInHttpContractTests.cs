@@ -57,7 +57,7 @@ public sealed partial class OidcUserLoggedInHttpContractTests
                 services.AddAntiforgery();
                 services.AddControllersWithViews(options => options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()))
                     .ConfigureApplicationPartManager(parts => { parts.ApplicationParts.Clear(); parts.ApplicationParts.Add(new AssemblyPart(typeof(ApiController).Assembly)); parts.FeatureProviders.Add(new OnlyApiController()); }).AddControllersAsServices();
-                services.AddScoped(provider => new ApiController(new RandomGenerator(), null!, settings, provider.GetRequiredService<ILogger<ApiController>>(), null!, null!));
+                services.AddScoped(provider => new ApiController(new RandomGenerator(), null!, settings, provider.GetRequiredService<ILogger<ApiController>>(), null!, null!, new ContractLoginRateLimiter(), new ContractLoginStartTokens()));
                 services.AddScoped(_ => new OpenIDC.Controllers.AuthorizationController(null!, null!, null!, null!, settings));
                 services.AddAuthentication("Bearer").AddJwtBearer("Bearer", options =>
                 {

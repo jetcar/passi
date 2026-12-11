@@ -1,8 +1,9 @@
 //! PostgreSQL persistence against the existing quoted EF schema.
 //! No HTTP handlers, schema changes, certificate validation or authorization protocol are provided.
 
+use crate::pg_pool::ReconnectingClient as Client;
 use chrono::{DateTime, Utc};
-use tokio_postgres::{Client, Error, Row};
+use tokio_postgres::{Error, Row};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -106,7 +107,8 @@ impl PostgresStore {
     /// Supplied certificate text is not parsed or verified here. Callers must establish
     /// enrollment authorization and verify certificate proofs before using this primitive.
     pub async fn register(&mut self, input: &Registration) -> Result<RegistrationIds, Error> {
-        let tx = self.client.transaction().await?;
+        let mut client = self.client.write().await;
+        let tx = client.transaction().await?;
         // Exactly the same lock namespace as UserRepository and CertificateRepository.
         // DeviceId+NULL Platform is not unique under the existing PostgreSQL index.
         tx.query_one(

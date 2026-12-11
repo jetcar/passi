@@ -15,8 +15,8 @@ use std::{net::SocketAddr, sync::Arc};
 use tokio::sync::Mutex;
 
 pub struct AdminState {
-    database: tokio_postgres::Client,
-    key_database: tokio_postgres::Client,
+    database: crate::pg_pool::ReconnectingClient,
+    key_database: crate::pg_pool::ReconnectingClient,
     keys: Arc<KeyRing>,
     refresh_gate: Mutex<()>,
     auto_refresh_until: DateTime<Utc>,
@@ -130,7 +130,7 @@ impl AdminState {
         }
         let config = load_config(std::path::Path::new(&path), mode)?;
         let (database, connection) =
-            tokio_postgres::connect(&config.postgres_url, tokio_postgres::NoTls)
+            crate::pg_pool::connect(&config.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| match mode {
                     Mode::Contract => "Cannot connect isolated Admin database",
@@ -140,8 +140,8 @@ impl AdminState {
             let _ = connection.await;
         });
         // Key discovery must progress independently of a blocked endpoint query.
-        let (mut key_database, key_connection) =
-            tokio_postgres::connect(&config.postgres_url, tokio_postgres::NoTls)
+        let (key_database, key_connection) =
+            crate::pg_pool::connect(&config.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| match mode {
                     Mode::Contract => "Cannot connect isolated Admin key repository",
@@ -150,9 +150,13 @@ impl AdminState {
         tokio::spawn(async move {
             let _ = key_connection.await;
         });
-        if mode == Mode::Production
-            && crate::admin_cookie::ensure_active_key(&mut key_database, Utc::now()).await?
-        {
+        let rotated = if mode == Mode::Production {
+            let mut key_database = key_database.write().await;
+            crate::admin_cookie::ensure_active_key(&mut key_database, Utc::now()).await?
+        } else {
+            false
+        };
+        if rotated {
             crate::observability::event(
                 "dataprotection_key_rotated",
                 serde_json::json!({"scope": "admin_startup"}),
@@ -178,7 +182,10 @@ impl AdminState {
         }))
     }
 
-    async fn load_keys(database: &tokio_postgres::Client) -> Result<AdminCookieKeys, &'static str> {
+    async fn load_keys(
+        database: &crate::pg_pool::ReconnectingClient,
+    ) -> Result<AdminCookieKeys, &'static str> {
+        let database = database.read().await;
         let rows = database.query("SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32", &[])
             .await.map_err(|_| "Cannot read isolated cookie key repository")?;
         if rows.is_empty() || rows.len() > 32 {

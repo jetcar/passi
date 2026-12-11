@@ -19,7 +19,7 @@ use std::{
 use uuid::Uuid;
 
 pub struct NewsState {
-    database: tokio_postgres::Client,
+    database: crate::pg_pool::ReconnectingClient,
     public_base: String,
     reaction_windows: Mutex<HashMap<String, (Instant, u64)>>,
     board_game_limiter: crate::board_games::BoardGameRateLimiter,
@@ -29,7 +29,7 @@ pub struct NewsState {
     web_login: Option<crate::web_login::WebLogin>,
 }
 impl NewsState {
-    pub(crate) fn database(&self) -> &tokio_postgres::Client {
+    pub(crate) fn database(&self) -> &crate::pg_pool::ReconnectingClient {
         &self.database
     }
     pub(crate) fn context(&self) -> &crate::news_context::NewsContext {
@@ -658,7 +658,7 @@ impl NewsState {
             .trim_end_matches('/')
             .to_owned();
         let (database, connection) =
-            tokio_postgres::connect(&c.postgres_url, tokio_postgres::NoTls)
+            crate::pg_pool::connect(&c.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Cannot connect isolated News database")?;
         tokio::spawn(async move {
@@ -667,7 +667,10 @@ impl NewsState {
             }
         });
         let context = match c.context {
-            Some(config) => Some(crate::news_context::NewsContext::load(config, &database).await?),
+            Some(config) => {
+                let database_guard = database.read().await;
+                Some(crate::news_context::NewsContext::load(config, &database_guard).await?)
+            }
             None => None,
         };
         let web_login = crate::web_login::WebLogin::load(address, &c.run)?;
@@ -723,8 +726,8 @@ impl NewsState {
         {
             return Err("WebApp BFF and login require cookie protection configuration");
         }
-        let (mut database, connection) =
-            tokio_postgres::connect(&c.postgres_url, tokio_postgres::NoTls)
+        let (database, connection) =
+            crate::pg_pool::connect(&c.postgres_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Cannot connect News database")?;
         tokio::spawn(async move {
@@ -733,9 +736,13 @@ impl NewsState {
             }
         });
         let context = match c.context {
-            Some(config) => Some(
-                crate::news_context::NewsContext::load_production(config, &mut database).await?,
-            ),
+            Some(config) => {
+                let mut database_guard = database.write().await;
+                Some(
+                    crate::news_context::NewsContext::load_production(config, &mut database_guard)
+                        .await?,
+                )
+            }
             None => None,
         };
         if let Some(context) = &context {

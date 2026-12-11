@@ -1,5 +1,6 @@
 //! Registered-client operations against the separate OpenIDC database.
 use crate::oidc_claims::Object;
+use crate::pg_pool::ReconnectingClient as Client;
 use crate::redis_store::RedisStore;
 use axum::{
     body::Body,
@@ -10,7 +11,6 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
 use rsa::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
-use tokio_postgres::Client;
 
 pub(crate) const DYNAMIC_CLIENT_KEY_PREFIX: &str = "OpenIDC.Models.OidcClient.oidc:dynamic:";
 

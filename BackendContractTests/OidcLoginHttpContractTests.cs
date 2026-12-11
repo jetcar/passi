@@ -78,7 +78,7 @@ public sealed class OidcLoginHttpContractTests
                 services.AddAntiforgery();
                 services.AddControllersWithViews(options => options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()))
                     .ConfigureApplicationPartManager(parts => { parts.ApplicationParts.Clear(); parts.ApplicationParts.Add(new AssemblyPart(typeof(ApiController).Assembly)); parts.FeatureProviders.Add(new OnlyApi()); }).AddControllersAsServices();
-                services.AddScoped(provider => new ApiController(new RandomGenerator(), new MyRestClient(settings, NullManagedTracer.Instance), settings, provider.GetRequiredService<ILogger<ApiController>>(), null!, null!));
+                services.AddScoped(provider => new ApiController(new RandomGenerator(), new MyRestClient(settings, NullManagedTracer.Instance), settings, provider.GetRequiredService<ILogger<ApiController>>(), null!, null!, new ContractLoginRateLimiter(), new ContractLoginStartTokens()));
             }).Configure(app => app.Map("/openidc", branch =>
             { branch.UseMiddleware<CorrelationIdMiddleware>(); branch.UseRouting(); branch.UseEndpoints(endpoints => endpoints.MapControllers()); }))).Build();
             await host.StartAsync(); address = new Uri(host.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single());

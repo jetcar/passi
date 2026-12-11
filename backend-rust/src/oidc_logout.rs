@@ -37,7 +37,7 @@ pub struct Logout {
 
 struct LogoutStores {
     redis: crate::redis_store::RedisStore,
-    database: Option<tokio_postgres::Client>,
+    database: Option<crate::pg_pool::ReconnectingClient>,
 }
 
 impl LogoutStores {
@@ -94,7 +94,7 @@ impl LogoutStores {
             .await
             .map_err(|_| "Logout Redis connection failed")?;
         let database = if let Some(pg_url) = pg_url {
-            let (database, connection) = tokio_postgres::connect(pg_url, tokio_postgres::NoTls)
+            let (database, connection) = crate::pg_pool::connect(pg_url, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Logout PostgreSQL connection failed")?;
             tokio::spawn(async move {

@@ -39,17 +39,18 @@ struct ReadConfig {
     admin_emails: String,
 }
 struct Key {
+    kid: String,
     key: RsaPublicKey,
 }
 pub struct McpReadState {
-    database: tokio_postgres::Client,
+    database: crate::pg_pool::DbPool,
     client: reqwest::Client,
     origin: url::Url,
     issuer: String,
     audiences: Vec<String>,
     admins: Vec<String>,
     resource_metadata: String,
-    keys: tokio::sync::OnceCell<Vec<Key>>,
+    keys: crate::signing_keys::SigningKeys<Key>,
 }
 
 const PROTECTED_RESOURCE: &str = "/.well-known/oauth-protected-resource";
@@ -78,13 +79,12 @@ impl McpReadState {
                 .timeout(Duration::from_secs(10))
                 .build()
                 .map_err(|_| "MCP HTTP client")?;
-            let (database, connection) =
-                tokio_postgres::connect(&loaded.config.postgres_url, tokio_postgres::NoTls)
-                    .await
-                    .map_err(|_| "MCP database connection")?;
-            tokio::spawn(async move {
-                let _ = connection.await;
-            });
+            let database = crate::pg_pool::DbPool::connect(
+                &loaded.config.postgres_url,
+                crate::pg_pool::pool_size(),
+            )
+            .await
+            .map_err(|_| "MCP database connection")?;
             let resource_metadata =
                 protected_resource_metadata(loaded.origin.as_str(), &loaded.issuer);
             return Ok(Some(Self {
@@ -102,7 +102,7 @@ impl McpReadState {
                     .map(str::to_owned)
                     .collect(),
                 resource_metadata,
-                keys: tokio::sync::OnceCell::new(),
+                keys: crate::signing_keys::SigningKeys::default(),
             }));
         }
         let Some(path) = std::env::var_os("PASSI_CONTRACT_NEWS_CONFIG").filter(|s| !s.is_empty())
@@ -170,13 +170,9 @@ impl McpReadState {
             .timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| "MCP HTTP client")?;
-        let (database, connection) =
-            tokio_postgres::connect(&config.postgres_url, tokio_postgres::NoTls)
-                .await
-                .map_err(|_| "MCP database connection")?;
-        tokio::spawn(async move {
-            let _ = connection.await;
-        });
+        let database = crate::pg_pool::DbPool::connect(&config.postgres_url, 1)
+            .await
+            .map_err(|_| "MCP database connection")?;
         let resource_metadata = protected_resource_metadata(origin.as_str(), &read.issuer);
         Ok(Some(Self {
             database,
@@ -192,21 +188,27 @@ impl McpReadState {
                 .map(str::to_owned)
                 .collect(),
             resource_metadata,
-            keys: tokio::sync::OnceCell::new(),
+            keys: crate::signing_keys::SigningKeys::default(),
         }))
     }
     async fn document(&self, url: url::Url) -> Result<Value, ()> {
         let span_name = format!("GET {}", url.path());
         let request = self.client.get(url);
-        let response = crate::observability::send_traced(&self.client, &span_name, request)
+        let mut response = crate::observability::send_traced(&self.client, &span_name, request)
             .await
             .map_err(|_| ())?;
         if !response.status().is_success() {
             return Err(());
         }
-        let bytes = response.bytes().await.map_err(|_| ())?;
-        if bytes.len() > 1_048_576 {
+        if response.content_length().is_some_and(|n| n > 1_048_576) {
             return Err(());
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
+            if bytes.len() + chunk.len() > 1_048_576 {
+                return Err(());
+            }
+            bytes.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&bytes).map_err(|_| ())
     }
@@ -233,8 +235,15 @@ impl McpReadState {
         }
         let doc = self.document(jwks).await?;
         let mut keys = Vec::new();
-        for key in doc["keys"].as_array().ok_or(())? {
-            if key["kty"] != "RSA" {
+        let list = doc["keys"].as_array().ok_or(())?;
+        if list.len() > 32 {
+            return Err(());
+        }
+        for key in list {
+            if key["kty"] != "RSA"
+                || key.get("use").is_some_and(|v| v.as_str() != Some("sig"))
+                || key.get("alg").is_some_and(|v| v.as_str() != Some("RS256"))
+            {
                 continue;
             }
             let n = URL_SAFE_NO_PAD
@@ -244,11 +253,16 @@ impl McpReadState {
                 .decode(key["e"].as_str().ok_or(())?)
                 .map_err(|_| ())?;
             keys.push(Key {
+                kid: key
+                    .get("kid")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
                 key: RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
                     .map_err(|_| ())?,
             });
         }
-        if keys.is_empty() || keys.len() > 32 {
+        if keys.len() > 32 {
             return Err(());
         }
         Ok(keys)
@@ -287,17 +301,25 @@ impl McpReadState {
         let signature = URL_SAFE_NO_PAD
             .decode(parts[2])
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
+        let kid = head.get("kid").and_then(Value::as_str);
         let keys = self
             .keys
-            .get_or_try_init(|| self.load_keys())
+            .get(
+                |key| kid.is_none_or(|id| id == key.kid),
+                || self.load_keys(),
+            )
             .await
             .map_err(|_| StatusCode::UNAUTHORIZED)?;
         let digest = Sha256::digest(format!("{}.{}", parts[0], parts[1]).as_bytes());
-        if !keys.iter().any(|key| {
-            key.key
-                .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, &signature)
-                .is_ok()
-        }) {
+        if !keys
+            .iter()
+            .filter(|key| kid.is_none_or(|id| id == key.kid))
+            .any(|key| {
+                key.key
+                    .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, &signature)
+                    .is_ok()
+            })
+        {
             return Err(StatusCode::UNAUTHORIZED);
         }
         let now = Utc::now().timestamp();
@@ -333,7 +355,8 @@ impl McpReadState {
     }
     async fn posts(&self, slug: Option<&str>) -> Result<Value, ()> {
         let columns = "SELECT \"Slug\",\"Title\",\"Summary\",\"BodyMarkdown\",\"PublishedAt\",\"UpdatedAt\" FROM \"NewsPosts\"";
-        let rows=if let Some(slug)=slug{self.database.query(&format!("{columns} WHERE \"Slug\"=$1 LIMIT 1"),&[&slug]).await}else{self.database.query(&format!("{columns} ORDER BY (\"PublishedAt\" IS NULL) DESC,\"PublishedAt\" DESC,\"CreatedAt\" DESC"),&[]).await}.map_err(|_|())?;
+        let database = self.database.lock().await;
+        let rows=if let Some(slug)=slug{database.query(&format!("{columns} WHERE \"Slug\"=$1 LIMIT 1"),&[&slug]).await}else{database.query(&format!("{columns} ORDER BY (\"PublishedAt\" IS NULL) DESC,\"PublishedAt\" DESC,\"CreatedAt\" DESC"),&[]).await}.map_err(|_|())?;
         let mut posts = Vec::new();
         for row in rows {
             let name: String = row.get(0);
@@ -570,6 +593,7 @@ impl McpReadState {
     }
 }
 enum CallError {
+    Binding,
     Tool(String),
     Internal,
 }
@@ -762,28 +786,34 @@ async fn dispatch(
         Some("tools/call") => {
             let name = rpc["params"]["name"].as_str().unwrap_or("");
             let args = &rpc["params"]["arguments"];
-            let outcome: Result<ToolResult, CallError> = match name {
-                "list_posts" => state
-                    .posts(None)
-                    .await
-                    .map(ToolResult::Json)
-                    .map_err(|_| CallError::Internal),
-                "get_post" => match args["slug"].as_str() {
-                    Some(slug) => match state.posts(Some(slug)).await {
-                        Ok(Value::Null) => {
-                            Err(CallError::Tool(format!("News post '{slug}' not found")))
-                        }
-                        Ok(value) => Ok(ToolResult::Json(value)),
-                        Err(_) => Err(CallError::Internal),
+            let outcome: Result<ToolResult, CallError> = if !valid_tool_arguments(name, args) {
+                Err(CallError::Binding)
+            } else {
+                match name {
+                    "list_posts" => state
+                        .posts(None)
+                        .await
+                        .map(ToolResult::Json)
+                        .map_err(|_| CallError::Internal),
+                    "get_post" => match args["slug"].as_str() {
+                        Some(slug) => match state.posts(Some(slug)).await {
+                            Ok(Value::Null) => {
+                                Err(CallError::Tool(format!("News post '{slug}' not found")))
+                            }
+                            Ok(value) => Ok(ToolResult::Json(value)),
+                            Err(_) => Err(CallError::Internal),
+                        },
+                        None => return empty(StatusCode::BAD_REQUEST),
                     },
-                    None => return empty(StatusCode::BAD_REQUEST),
-                },
-                "create_post" => state.create_post(args, &email).await.map(ToolResult::Json),
-                "update_post" => state.update_post(args).await.map(ToolResult::Json),
-                "publish_post" => state.set_published(args, true).await.map(ToolResult::Json),
-                "unpublish_post" => state.set_published(args, false).await.map(ToolResult::Json),
-                "delete_post" => state.delete_post(args).await.map(ToolResult::Text),
-                _ => return empty(StatusCode::NOT_IMPLEMENTED),
+                    "create_post" => state.create_post(args, &email).await.map(ToolResult::Json),
+                    "update_post" => state.update_post(args).await.map(ToolResult::Json),
+                    "publish_post" => state.set_published(args, true).await.map(ToolResult::Json),
+                    "unpublish_post" => {
+                        state.set_published(args, false).await.map(ToolResult::Json)
+                    }
+                    "delete_post" => state.delete_post(args).await.map(ToolResult::Text),
+                    _ => return empty(StatusCode::NOT_IMPLEMENTED),
+                }
             };
             match outcome {
                 Ok(ToolResult::Json(value)) => {
@@ -794,6 +824,9 @@ async fn dispatch(
                 }
                 Err(CallError::Tool(message)) => {
                     json!({"content":[{"type":"text","text":format!("An error occurred invoking '{name}': {message}")}],"isError":true})
+                }
+                Err(CallError::Binding) => {
+                    json!({"content":[{"type":"text","text":format!("An error occurred invoking '{name}'.")}],"isError":true})
                 }
                 Err(CallError::Internal) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
             }
@@ -809,6 +842,27 @@ async fn dispatch(
         .header(header::CONTENT_TYPE, "text/event-stream")
         .body(Body::from(text))
         .expect("fixed SSE response")
+}
+fn valid_tool_arguments(name: &str, args: &Value) -> bool {
+    let (required, optional): (&[&str], &[&str]) = match name {
+        "create_post" => (&["title", "body_markdown"], &["summary", "slug"]),
+        "update_post" => (
+            &["slug"],
+            &["title", "summary", "body_markdown", "new_slug"],
+        ),
+        "get_post" | "publish_post" | "unpublish_post" | "delete_post" => (&["slug"], &[]),
+        _ => return true,
+    };
+    if !args.is_object() || required.iter().any(|key| args.get(*key).is_none()) {
+        return false;
+    }
+    if required.iter().chain(optional).any(|key| {
+        args.get(*key)
+            .is_some_and(|v| !v.is_null() && !v.is_string())
+    }) {
+        return false;
+    }
+    name != "create_post" || args.get("publish").is_none_or(Value::is_boolean)
 }
 fn descriptors() -> Value {
     let string = |description: &str, optional: bool| {
@@ -842,4 +896,85 @@ fn descriptors() -> Value {
  tool("publish_post","Publish news post","Publishes a draft so it appears on the home page and /news. Keeps the original publish date if already published.",json!({"slug":string("The post slug",false)}),vec!["slug"],Some("idempotentHint")),
  tool("unpublish_post","Unpublish news post","Turns a published post back into a draft, hiding it from the public.",json!({"slug":string("The post slug",false)}),vec!["slug"],Some("idempotentHint")),
  tool("delete_post","Delete news post","Permanently deletes a news post and its reactions.",json!({"slug":string("The post slug",false)}),vec!["slug"],Some("destructiveHint"))]})
+}
+
+#[cfg(test)]
+mod signing_key_tests {
+    use super::*;
+    use crate::signing_keys::test_support::{Issuer, permit_refresh};
+    #[test]
+    fn mcp_binding_rejects_missing_and_wrong_types_before_dispatch() {
+        for (name, args) in [
+            ("create_post", json!({"title":"test","body_markdown":42})),
+            ("create_post", json!({"title":"test"})),
+            (
+                "create_post",
+                json!({"title":"test","body_markdown":"body","publish":"yes"}),
+            ),
+            (
+                "create_post",
+                json!({"title":"test","body_markdown":"body","summary":{}}),
+            ),
+            ("update_post", json!({"slug":"test","body_markdown":[]})),
+            ("delete_post", json!({"slug":42})),
+            ("get_post", json!({})),
+            ("get_post", json!({"slug":{}})),
+        ] {
+            assert!(!valid_tool_arguments(name, &args));
+        }
+        assert!(valid_tool_arguments(
+            "create_post",
+            &json!({"title":"test","body_markdown":"body","publish":true})
+        ));
+        assert!(valid_tool_arguments(
+            "update_post",
+            &json!({"slug":"test","summary":null})
+        ));
+    }
+    #[tokio::test]
+    #[ignore = "requires PASSI_TEST_RECOVERY_POSTGRES isolated PostgreSQL"]
+    async fn mcp_authentication_observes_rotated_revoked_and_unavailable_keys() {
+        let peer = Issuer::start().await;
+        let database = crate::pg_pool::DbPool::connect(
+            &std::env::var("PASSI_TEST_RECOVERY_POSTGRES").unwrap(),
+            1,
+        )
+        .await
+        .unwrap();
+        let state = McpReadState {
+            database,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            origin: peer.origin.parse().unwrap(),
+            issuer: format!("{}openidc", peer.origin),
+            audiences: vec!["test-client".into()],
+            admins: vec!["admin@example.test".into()],
+            resource_metadata: String::new(),
+            keys: Default::default(),
+        };
+        let headers = |kid: &str| {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert(
+                header::AUTHORIZATION,
+                format!("Bearer {}", peer.token(kid)).parse().unwrap(),
+            );
+            h
+        };
+        assert!(state.authorize(&headers("old")).await.is_ok());
+        peer.rotate("new").await;
+        assert!(state.authorize(&headers("new")).await.is_err());
+        assert_eq!(peer.count(), 1);
+        permit_refresh(&state.keys, false).await;
+        assert!(state.authorize(&headers("new")).await.is_ok());
+        assert!(state.authorize(&headers("old")).await.is_err());
+        assert_eq!(peer.count(), 2);
+        *peer.document.lock().await = json!({"keys":[]});
+        permit_refresh(&state.keys, true).await;
+        assert!(state.authorize(&headers("new")).await.is_err());
+        peer.rotate("new").await;
+        permit_refresh(&state.keys, false).await;
+        assert!(state.authorize(&headers("new")).await.is_ok());
+        peer.server.abort();
+        permit_refresh(&state.keys, true).await;
+        assert!(state.authorize(&headers("new")).await.is_err());
+    }
 }

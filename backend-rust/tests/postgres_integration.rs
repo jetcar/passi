@@ -76,8 +76,7 @@ fn registration(run: &str, direction: &str) -> Registration {
 }
 
 async fn connect(config: &Config) -> PostgresStore {
-    let (client, connection) = config
-        .connect(NoTls)
+    let (client, connection) = passi_backend::pg_pool::connect_config(config)
         .await
         .expect("isolated PostgreSQL connection");
     tokio::spawn(async move {

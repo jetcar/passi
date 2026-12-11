@@ -96,6 +96,19 @@ fun SessionChallengeRoute(
         },
     )
 
+    LaunchedEffect(uiState.session?.sessionId, uiState.isButtonEnabled) {
+        if (uiState.isButtonEnabled && uiState.session?.confirmationNumber != null) {
+            viewModel.onApprove(
+                onRequirePin = onRequirePin,
+                onRequireBiometric = launchBiometricPrompt,
+                onAuthorized = onAuthorized,
+                onBiometricSkipped = {
+                    viewModel.cancel(noPendingSessionMessage, onCancel)
+                },
+            )
+        }
+    }
+
     var timeLeftSeconds by remember { mutableLongStateOf(0L) }
     LaunchedEffect(uiState.session?.expirationTime) {
         val expiration = uiState.session?.expirationTime ?: return@LaunchedEffect
@@ -116,13 +129,9 @@ fun SessionChallengeRoute(
                 onRequirePin = onRequirePin,
                 onRequireBiometric = launchBiometricPrompt,
                 onAuthorized = onAuthorized,
-            )
-        },
-        onApprove = {
-            viewModel.onApprove(
-                onRequirePin = onRequirePin,
-                onRequireBiometric = launchBiometricPrompt,
-                onAuthorized = onAuthorized,
+                onBiometricSkipped = {
+                    viewModel.cancel(noPendingSessionMessage, onCancel)
+                },
             )
         },
         onCancel = { viewModel.cancel(noPendingSessionMessage, onCancel) },
@@ -135,7 +144,6 @@ internal fun SessionChallengeScreen(
     timeLeftSeconds: Long,
     onColorSelected: (ConfirmationColor) -> Unit,
     onCancel: () -> Unit,
-    onApprove: () -> Unit = {},
 ) {
     // Older servers omit the number and continue to use the color challenge.
     val confirmationNumber = uiState.session?.confirmationNumber
@@ -241,15 +249,6 @@ internal fun SessionChallengeScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            if (confirmationNumber != null) Button(
-                onClick = onApprove,
-                enabled = uiState.isButtonEnabled && !uiState.isLoading && !uiState.unlockRequired && timeLeftSeconds > 0,
-                modifier = Modifier.fillMaxWidth().testTag("session-approve"),
-                shape = RoundedCornerShape(100.dp),
-            ) {
-                Text(stringResource(R.string.approve_session))
-            }
 
             Button(
                 onClick = onCancel,

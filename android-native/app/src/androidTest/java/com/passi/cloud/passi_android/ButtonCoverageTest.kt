@@ -209,8 +209,7 @@ class ButtonCoverageTest {
     }
 
     @Test
-    fun sessionChallengeShowsCurrentCodeAndRequiresExplicitApproval() {
-        var approved = 0
+    fun sessionChallengeShowsCurrentCodeWithCancelOnly() {
         var cancelled = 0
 
         composeRule.setPassiContent {
@@ -223,7 +222,6 @@ class ButtonCoverageTest {
                 ),
                 timeLeftSeconds = 25,
                 onColorSelected = {},
-                onApprove = { approved++ },
                 onCancel = { cancelled++ },
             )
         }
@@ -234,48 +232,33 @@ class ButtonCoverageTest {
         composeRule.onNodeWithText("83").assertDoesNotExist()
         composeRule.onNodeWithTag("session-color-blue").assertDoesNotExist()
         composeRule.onNodeWithText("Compare this code with the one in your browser. If they differ, cancel this request.").assertExists()
-        composeRule.onNodeWithTag("session-approve").assertIsEnabled().performClick()
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
         composeRule.onNodeWithTag("session-cancel").performClick()
 
-        assertEquals(1, approved)
         assertEquals(1, cancelled)
     }
 
     @Test
-    fun sessionApprovalIsDisabledWhileLoadingLockedOrExpired() {
+    fun sessionChallengeKeepsCancelAvailableAndHasNoApproveButton() {
         val state = SessionChallengeUiState(
             session = sampleSession().copy(confirmationNumber = 42),
             account = sampleAccount(),
             isButtonEnabled = true,
         )
         val uiState = mutableStateOf(state.copy(isLoading = true))
-        val timeLeft = mutableStateOf(25L)
-        var approved = 0
-
         composeRule.setPassiContent {
             SessionChallengeScreen(
                 uiState = uiState.value,
-                timeLeftSeconds = timeLeft.value,
+                timeLeftSeconds = 25L,
                 onColorSelected = {},
-                onApprove = { approved++ },
                 onCancel = {},
             )
         }
 
-        composeRule.onNodeWithTag("session-approve").assertIsNotEnabled()
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
+        composeRule.onNodeWithTag("session-cancel").assertIsNotEnabled()
         composeRule.runOnIdle { uiState.value = state.copy(unlockRequired = true) }
-        composeRule.onNodeWithTag("session-approve").assertIsNotEnabled()
-        composeRule.runOnIdle {
-            uiState.value = state
-            timeLeft.value = 0L
-        }
-        composeRule.onNodeWithTag("session-approve").assertIsNotEnabled()
-        composeRule.runOnIdle {
-            uiState.value = state.copy(isButtonEnabled = false)
-            timeLeft.value = 25L
-        }
-        composeRule.onNodeWithTag("session-approve").assertIsNotEnabled()
-        assertEquals(0, approved)
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
     }
 
     @Test

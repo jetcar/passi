@@ -8,6 +8,7 @@ import androidx.fragment.app.FragmentActivity
 import com.passi.cloud.passi_android.R
 import com.passi.cloud.passi_android.data.auth.SignatureAuthorization
 import com.passi.cloud.passi_android.domain.enrollment.DeviceKeyProtection
+import com.passi.cloud.passi_android.domain.enrollment.DeviceAuthorizationCancelledException
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -39,7 +40,7 @@ class DeviceKeyAuthorization : SignatureAuthorization {
         prompt?.cancelAuthentication()
         prompt = null
         if (continuation?.isActive == true) {
-            continuation.resumeWithException(IllegalStateException("Device authorization cancelled"))
+            continuation.resumeWithException(DeviceAuthorizationCancelledException())
         }
     }
 
@@ -79,7 +80,14 @@ class DeviceKeyAuthorization : SignatureAuthorization {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    complete(Result.failure(IllegalStateException("Device authorization cancelled or unavailable ($errorCode)")))
+                    val error = if (errorCode in setOf(
+                            BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+                            BiometricPrompt.ERROR_USER_CANCELED,
+                            BiometricPrompt.ERROR_CANCELED,
+                            BiometricPrompt.ERROR_TIMEOUT,
+                        )) DeviceAuthorizationCancelledException()
+                    else IllegalStateException("Device authorization unavailable ($errorCode)")
+                    complete(Result.failure(error))
                 }
 
                 override fun onAuthenticationFailed() {

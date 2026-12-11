@@ -16,6 +16,7 @@ import com.passi.cloud.passi_android.domain.biometric.BiometricCertificateServic
 import com.passi.cloud.passi_android.domain.model.Account
 import com.passi.cloud.passi_android.domain.model.ConfirmationColor
 import com.passi.cloud.passi_android.domain.model.NotificationSession
+import com.passi.cloud.passi_android.domain.enrollment.DeviceAuthorizationCancelledException
 import com.passi.cloud.passi_android.domain.repository.AccountsRepository
 import com.passi.cloud.passi_android.domain.repository.ProvidersRepository
 import java.time.Instant
@@ -105,8 +106,11 @@ class BackendAuthSessionService(
         val account = accountsRepository.getAccount(session.accountId)
             ?: return Result.failure(IllegalStateException("Account not found"))
         val signedHash = signer.sign(account, pin, session.randomString)
-            .getOrElse { return Result.failure(IllegalStateException(
-                if (account.keyAlias != null) "Device authorization failed. Retry or recover the account." else "Invalid Pin")) }
+            .getOrElse { error ->
+                if (error is DeviceAuthorizationCancelledException) return Result.failure(error)
+                return Result.failure(IllegalStateException(
+                    if (account.keyAlias != null) "Device authorization failed. Retry or recover the account." else "Invalid Pin"))
+            }
         return authorizeWithSignature(session, account, signedHash)
     }
 

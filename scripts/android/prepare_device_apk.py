@@ -30,6 +30,10 @@ class PreparationError(Exception):
     """An intentionally non-secret diagnostic that is safe to print."""
 
 
+def track_for_version(version_code):
+    return TRACK if version_code == 1033 else f"{TRACK}-{version_code}"
+
+
 def request(session, method, url, *, operation, **kwargs):
     try:
         response = session.request(method, url, timeout=180, **kwargs)
@@ -47,16 +51,17 @@ def tracks_by_name(payload):
 def commit_draft(session, bundle, version_code):
     """Only a newly created, empty, dedicated track can receive this bundle."""
     app_url = f"{API}/{PACKAGE}"
+    track = track_for_version(version_code)
     edit = request(session, "POST", f"{app_url}/edits", operation="Create edit", json={}).json()
     edit_id = quote(edit["id"], safe="")
     edit_url = f"{app_url}/edits/{edit_id}"
     before = tracks_by_name(request(session, "GET", f"{edit_url}/tracks", operation="Read tracks").json())
-    if TRACK in before:
-        raise PreparationError(f"Dedicated track {TRACK} already exists; refusing to overwrite it.")
+    if track in before:
+        raise PreparationError(f"Dedicated track {track} already exists; refusing to overwrite it.")
 
     created = request(session, "POST", f"{edit_url}/tracks", operation="Create dedicated track",
-                      json={"track": TRACK, "type": "CLOSED_TESTING", "formFactor": "DEFAULT"}).json()
-    if created.get("track") != TRACK or created.get("releases"):
+                      json={"track": track, "type": "CLOSED_TESTING", "formFactor": "DEFAULT"}).json()
+    if created.get("track") != track or created.get("releases"):
         raise PreparationError("New track was not empty or its identifier changed; refusing to continue.")
     with bundle.open("rb") as source:
         uploaded = request(session, "POST", f"{UPLOAD_API}/{PACKAGE}/edits/{edit_id}/bundles",
@@ -66,10 +71,10 @@ def commit_draft(session, bundle, version_code):
         raise PreparationError("Uploaded bundle version does not match the requested version; not committing.")
 
     release = {"status": "draft", "versionCodes": [str(version_code)]}
-    request(session, "PUT", f"{edit_url}/tracks/{TRACK}", operation="Assign draft",
-            json={"track": TRACK, "releases": [release]})
+    request(session, "PUT", f"{edit_url}/tracks/{track}", operation="Assign draft",
+            json={"track": track, "releases": [release]})
     after = tracks_by_name(request(session, "GET", f"{edit_url}/tracks", operation="Verify tracks").json())
-    target = after.pop(TRACK, {})
+    target = after.pop(track, {})
     releases = target.get("releases", [])
     if after != before or len(releases) != 1 or releases[0].get("status") != "draft" or \
             releases[0].get("versionCodes") != [str(version_code)]:
@@ -220,7 +225,7 @@ def download_selection_and_verify(session, selection, version_code, output, apks
     if selection["kind"] == "splits":
         with (output / "toc.json").open("x", encoding="utf-8") as destination:
             json.dump(selection["targetingInfo"], destination, indent=2)
-    metadata = {"packageName": PACKAGE, "versionCode": version_code, "track": TRACK,
+    metadata = {"packageName": PACKAGE, "versionCode": version_code, "track": track_for_version(version_code),
                 "status": "draft", "certificateSha256": EXPECTED_CERT,
                 "kind": selection["kind"], "apks": artifacts}
     if selection["kind"] == "universal":

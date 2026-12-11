@@ -5,3 +5,5 @@ enum class DeviceKeyProtection {
     DEVICE_CREDENTIAL,
     BIOMETRIC_OR_DEVICE_CREDENTIAL,
 }
+
+class DeviceAuthorizationCancelledException : IllegalStateException("Device authorization cancelled")

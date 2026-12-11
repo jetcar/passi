@@ -10,6 +10,7 @@ import com.passi.cloud.passi_android.domain.auth.AuthSessionService
 import com.passi.cloud.passi_android.domain.model.Account
 import com.passi.cloud.passi_android.domain.model.ConfirmationColor
 import com.passi.cloud.passi_android.domain.model.NotificationSession
+import com.passi.cloud.passi_android.domain.enrollment.DeviceAuthorizationCancelledException
 import com.passi.cloud.passi_android.domain.repository.AccountsRepository
 import com.passi.cloud.passi_android.R
 import com.passi.cloud.passi_android.localization.UiText
@@ -73,24 +74,28 @@ class SessionChallengeViewModel(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) = onChallengeAnswered(
         isCorrect = { it.confirmationColor == color },
         errorMessage = UiText.Resource(R.string.error_invalid_confirmation_color),
         onRequirePin = onRequirePin,
         onRequireBiometric = onRequireBiometric,
         onAuthorized = onAuthorized,
+        onBiometricSkipped = onBiometricSkipped,
     )
 
     fun onApprove(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) = onChallengeAnswered(
         isCorrect = { it.confirmationNumber != null },
         errorMessage = UiText.Resource(R.string.error_invalid_confirmation_number),
         onRequirePin = onRequirePin,
         onRequireBiometric = onRequireBiometric,
         onAuthorized = onAuthorized,
+        onBiometricSkipped = onBiometricSkipped,
     )
 
     private fun onChallengeAnswered(
@@ -99,6 +104,7 @@ class SessionChallengeViewModel(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) {
         if (_uiState.value.isLoading || _uiState.value.unlockRequired) return
         val session = _uiState.value.session
@@ -129,9 +135,9 @@ class SessionChallengeViewModel(
 
         val proceed = {
             when {
-                account.keyAlias != null -> authorizeWithoutPin(onAuthorized)
-                account.pinLength > 0 -> onRequirePin()
+                account.keyAlias != null -> authorizeWithoutPin(onAuthorized, onBiometricSkipped)
                 account.hasFingerprint -> onRequireBiometric()
+                account.pinLength > 0 -> onRequirePin()
                 else -> authorizeWithoutPin(onAuthorized)
             }
         }
@@ -183,7 +189,7 @@ class SessionChallengeViewModel(
         }
     }
 
-    private fun authorizeWithoutPin(onAuthorized: () -> Unit) {
+    private fun authorizeWithoutPin(onAuthorized: () -> Unit, onBiometricSkipped: () -> Unit = {}) {
         val session = _uiState.value.session ?: return
 
         viewModelScope.launch {
@@ -195,10 +201,14 @@ class SessionChallengeViewModel(
                     onAuthorized()
                 }
                 .onFailure { error ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        responseError = error.toUiText(R.string.error_network),
-                    )
+                    if (error is DeviceAuthorizationCancelledException) {
+                        onBiometricSkipped()
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            responseError = error.toUiText(R.string.error_network),
+                        )
+                    }
                 }
         }
     }

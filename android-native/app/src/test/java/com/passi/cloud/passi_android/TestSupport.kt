@@ -139,17 +139,23 @@ class FakeAuthSessionService : AuthSessionService {
     var cancelResult: Result<Unit> = Result.success(Unit)
 
     var lastAuthorizedPin: String? = null
+    val authorizedSessions = mutableListOf<NotificationSession>()
+    val cancelledSessions = mutableListOf<NotificationSession>()
 
     override suspend fun syncAndPollPendingSession(): Result<NotificationSession?> = syncAndPollPendingSessionResult
 
     override suspend fun authorize(session: NotificationSession, pin: String?): Result<Unit> {
+        authorizedSessions += session
         lastAuthorizedPin = pin
         return authorizeResult
     }
 
     override suspend fun authorizeWithBiometric(session: NotificationSession): Result<Unit> = authorizeWithBiometricResult
 
-    override suspend fun cancel(session: NotificationSession): Result<Unit> = cancelResult
+    override suspend fun cancel(session: NotificationSession): Result<Unit> {
+        cancelledSessions += session
+        return cancelResult
+    }
 }
 
 class FakeAccountManagementService : AccountManagementService {

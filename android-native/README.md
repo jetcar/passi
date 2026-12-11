@@ -9,7 +9,7 @@ See [USE_CASES.md](USE_CASES.md) for the end-user use cases.
 
 - Account enrollment: terms, email, confirmation code, hardware-held RSA key (Android 11+ and secure screen lock)
 - Multiple accounts, each tied to a configurable provider (backend endpoint); provider CRUD
-- Session approval: foreground and pending-session polling, color challenge, per-operation signing with strong biometrics or device credential; legacy accounts retain PIN access until migration
+- Session approval: foreground and pending-session polling, current code comparison followed by automatic biometric/device-credential approval (Cancel is available to reject the request); legacy color challenge for older servers; legacy accounts retain PIN access until migration
 - Firebase push notifications that open the app only while the screen is awake and unlocked; otherwise tap the notification and unlock to review
 - Account detail, linked devices, verified remote account deletion
 - Resumable certificate rotation and migration from legacy PKCS#12 accounts

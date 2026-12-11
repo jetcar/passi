@@ -129,7 +129,8 @@
     <string name="biometric_none_enrolled">No hay credenciales biométricas registradas en este dispositivo</string>
     <string name="biometric_authentication_unavailable">La autenticación biométrica no está disponible</string>
     <string name="seconds_remaining">%1$d s</string>
-    <string name="tap_number_in_browser">Toca el número que aparece en el navegador</string>
+    <string name="compare_confirmation_number">Compara este código con el del navegador. Si no coinciden, cancela la solicitud.</string>
+    <string name="approve_session">Aprobar</string>
     <string name="tap_matching_color">Toca el color correspondiente</string>
     <string name="biometric_current_certificate_confirmed">Biometría confirmada para el certificado actual</string>
     <string name="biometric_use_current_certificate">Usar biometría para el certificado actual</string>

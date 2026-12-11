@@ -7,6 +7,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -41,6 +44,7 @@ import com.passi.cloud.passi_android.feature.enrollment.TermsRoute
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.UUID
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -205,31 +209,56 @@ class ButtonCoverageTest {
     }
 
     @Test
-    fun sessionChallengeShowsNumberButtonsInsteadOfColorsWhenNumberProvided() {
-        val clickedNumbers = mutableListOf<Int>()
+    fun sessionChallengeShowsCurrentCodeWithCancelOnly() {
+        var cancelled = 0
 
         composeRule.setPassiContent {
             SessionChallengeScreen(
                 uiState = SessionChallengeUiState(
-                    session = sampleSession(),
+                    session = sampleSession().copy(confirmationNumber = 42),
                     account = sampleAccount(),
                     colorOptions = ConfirmationColor.entries,
-                    numberOptions = listOf(17, 42, 83),
                     isButtonEnabled = true,
                 ),
                 timeLeftSeconds = 25,
                 onColorSelected = {},
-                onNumberSelected = { clickedNumbers += it },
+                onCancel = { cancelled++ },
+            )
+        }
+
+        composeRule.onNodeWithTag("session-code").assertExists().assertHasNoClickAction()
+        composeRule.onNodeWithText("42").assertExists()
+        composeRule.onNodeWithText("17").assertDoesNotExist()
+        composeRule.onNodeWithText("83").assertDoesNotExist()
+        composeRule.onNodeWithTag("session-color-blue").assertDoesNotExist()
+        composeRule.onNodeWithText("Compare this code with the one in your browser. If they differ, cancel this request.").assertExists()
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
+        composeRule.onNodeWithTag("session-cancel").performClick()
+
+        assertEquals(1, cancelled)
+    }
+
+    @Test
+    fun sessionChallengeKeepsCancelAvailableAndHasNoApproveButton() {
+        val state = SessionChallengeUiState(
+            session = sampleSession().copy(confirmationNumber = 42),
+            account = sampleAccount(),
+            isButtonEnabled = true,
+        )
+        val uiState = mutableStateOf(state.copy(isLoading = true))
+        composeRule.setPassiContent {
+            SessionChallengeScreen(
+                uiState = uiState.value,
+                timeLeftSeconds = 25L,
+                onColorSelected = {},
                 onCancel = {},
             )
         }
 
-        composeRule.onNodeWithText("42").performClick()
-        composeRule.onNodeWithText("83").performClick()
-        composeRule.onNodeWithTag("session-color-blue").assertDoesNotExist()
-        composeRule.onNodeWithText("Tap the number shown in your browser").assertExists()
-
-        assert(clickedNumbers == listOf(42, 83))
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
+        composeRule.onNodeWithTag("session-cancel").assertIsNotEnabled()
+        composeRule.runOnIdle { uiState.value = state.copy(unlockRequired = true) }
+        composeRule.onNodeWithTag("session-approve").assertDoesNotExist()
     }
 
     @Test

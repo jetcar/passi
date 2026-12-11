@@ -10,6 +10,7 @@ import com.passi.cloud.passi_android.domain.auth.AuthSessionService
 import com.passi.cloud.passi_android.domain.model.Account
 import com.passi.cloud.passi_android.domain.model.ConfirmationColor
 import com.passi.cloud.passi_android.domain.model.NotificationSession
+import com.passi.cloud.passi_android.domain.enrollment.DeviceAuthorizationCancelledException
 import com.passi.cloud.passi_android.domain.repository.AccountsRepository
 import com.passi.cloud.passi_android.R
 import com.passi.cloud.passi_android.localization.UiText
@@ -23,8 +24,6 @@ data class SessionChallengeUiState(
     val session: NotificationSession? = null,
     val account: Account? = null,
     val colorOptions: List<ConfirmationColor> = emptyList(),
-    /** 2-digit choices (correct + decoys); empty when the server sent no number and colors are used. */
-    val numberOptions: List<Int> = emptyList(),
     val responseError: UiText? = null,
     val colorError: UiText? = null,
     val isButtonEnabled: Boolean = false,
@@ -63,7 +62,6 @@ class SessionChallengeViewModel(
                         session = session,
                         account = account,
                         colorOptions = buildColorOptions(session.confirmationColor),
-                        numberOptions = session.confirmationNumber?.let(::buildNumberOptions).orEmpty(),
                         isButtonEnabled = true,
                     )
                 }
@@ -76,25 +74,28 @@ class SessionChallengeViewModel(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) = onChallengeAnswered(
         isCorrect = { it.confirmationColor == color },
         errorMessage = UiText.Resource(R.string.error_invalid_confirmation_color),
         onRequirePin = onRequirePin,
         onRequireBiometric = onRequireBiometric,
         onAuthorized = onAuthorized,
+        onBiometricSkipped = onBiometricSkipped,
     )
 
-    fun onNumberSelected(
-        number: Int,
+    fun onApprove(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) = onChallengeAnswered(
-        isCorrect = { it.confirmationNumber == number },
+        isCorrect = { it.confirmationNumber != null },
         errorMessage = UiText.Resource(R.string.error_invalid_confirmation_number),
         onRequirePin = onRequirePin,
         onRequireBiometric = onRequireBiometric,
         onAuthorized = onAuthorized,
+        onBiometricSkipped = onBiometricSkipped,
     )
 
     private fun onChallengeAnswered(
@@ -103,7 +104,9 @@ class SessionChallengeViewModel(
         onRequirePin: () -> Unit,
         onRequireBiometric: () -> Unit,
         onAuthorized: () -> Unit,
+        onBiometricSkipped: () -> Unit = {},
     ) {
+        if (_uiState.value.isLoading || _uiState.value.unlockRequired) return
         val session = _uiState.value.session
         if (session == null) {
             _uiState.value = _uiState.value.copy(
@@ -120,6 +123,8 @@ class SessionChallengeViewModel(
             return
         }
 
+        if (!_uiState.value.isButtonEnabled) return
+
         if (!isCorrect(session)) {
             _uiState.value = _uiState.value.copy(
                 isButtonEnabled = false,
@@ -130,9 +135,9 @@ class SessionChallengeViewModel(
 
         val proceed = {
             when {
-                account.keyAlias != null -> authorizeWithoutPin(onAuthorized)
-                account.pinLength > 0 -> onRequirePin()
+                account.keyAlias != null -> authorizeWithoutPin(onAuthorized, onBiometricSkipped)
                 account.hasFingerprint -> onRequireBiometric()
+                account.pinLength > 0 -> onRequirePin()
                 else -> authorizeWithoutPin(onAuthorized)
             }
         }
@@ -184,7 +189,7 @@ class SessionChallengeViewModel(
         }
     }
 
-    private fun authorizeWithoutPin(onAuthorized: () -> Unit) {
+    private fun authorizeWithoutPin(onAuthorized: () -> Unit, onBiometricSkipped: () -> Unit = {}) {
         val session = _uiState.value.session ?: return
 
         viewModelScope.launch {
@@ -196,10 +201,14 @@ class SessionChallengeViewModel(
                     onAuthorized()
                 }
                 .onFailure { error ->
-                    _uiState.value = _uiState.value.copy(
-                        isLoading = false,
-                        responseError = error.toUiText(R.string.error_network),
-                    )
+                    if (error is DeviceAuthorizationCancelledException) {
+                        onBiometricSkipped()
+                    } else {
+                        _uiState.value = _uiState.value.copy(
+                            isLoading = false,
+                            responseError = error.toUiText(R.string.error_network),
+                        )
+                    }
                 }
         }
     }
@@ -210,19 +219,16 @@ class SessionChallengeViewModel(
             return
         }
 
+        continueAfterUnlock = null
+        _uiState.value = _uiState.value.copy(
+            isLoading = true, responseError = null, isButtonEnabled = false, unlockRequired = false,
+        )
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, responseError = null)
             val cancelResult = authSessionService.cancel(session)
             pendingSessionStore.clear()
             _uiState.value = _uiState.value.copy(isLoading = false)
             onCancelled(cancelResult.exceptionOrNull()?.message)
         }
-    }
-
-    private fun buildNumberOptions(correctNumber: Int): List<Int> {
-        val decoys = (10..99).filterNot { it == correctNumber }.shuffled().take(2).toMutableList()
-        decoys.add((0..2).random(), correctNumber)
-        return decoys
     }
 
     private fun buildColorOptions(correctColor: ConfirmationColor): List<ConfirmationColor> {

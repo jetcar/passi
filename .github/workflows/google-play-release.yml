@@ -27,6 +27,29 @@ on:
         description: Visible app version, for example 1.54
         required: true
         type: string
+      prepare_device_apk:
+        description: Prepare a production-signed APK in a new draft-only device-check track
+        required: false
+        default: false
+        type: boolean
+      download_version_code:
+        description: Download an already uploaded version only (no build, upload or release changes)
+        required: false
+        default: ''
+        type: string
+      production_review_version_code:
+        description: Inspect or submit an existing Play bundle to production review (no rebuild)
+        required: false
+        default: ''
+        type: string
+      production_review_mode:
+        description: Inspect Play state first; submit requests production review
+        required: false
+        default: inspect
+        type: choice
+        options:
+          - inspect
+          - submit
 
 permissions:
   contents: write # push the android-v<version> release tag
@@ -36,7 +59,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject conflicting release modes
+        env:
+          DOWNLOAD_VERSION_CODE: ${{ inputs.download_version_code }}
+          PRODUCTION_REVIEW_VERSION_CODE: ${{ inputs.production_review_version_code }}
+        run: |
+          if [[ -n "$DOWNLOAD_VERSION_CODE" && -n "$PRODUCTION_REVIEW_VERSION_CODE" ]]; then
+            echo 'Choose either an APK download or a production review request.' >&2
+            exit 1
+          fi
+
   release-android:
+    needs: validate-dispatch
+    if: inputs.download_version_code == '' && inputs.production_review_version_code == ''
     runs-on: windows-latest
     env:
       ANDROID_NATIVE_DIR: android-native
@@ -45,6 +83,16 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+
+      - name: Validate device APK preparation
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        env:
+          RELEASE_STATUS: ${{ inputs.release_status }}
+        run: |
+          if ($env:RELEASE_STATUS -ne 'draft') {
+            throw 'Device APK preparation requires release_status=draft.'
+          }
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -56,12 +104,20 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Remove local Android SDK override for CI
+        if: ${{ !inputs.prepare_device_apk }}
         shell: pwsh
         run: |
           $localProps = Join-Path $env:GITHUB_WORKSPACE 'android-native\local.properties'
           if (Test-Path $localProps) {
             Remove-Item $localProps -Force
           }
+
+      - name: Configure CI SDK for device APK preparation
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        run: |
+          $sdkPath = $env:ANDROID_HOME.Replace('\', '/')
+          "sdk.dir=$sdkPath" | Set-Content android-native/local.properties -Encoding utf8
 
       - name: Materialize Android keystore
         shell: pwsh
@@ -129,6 +185,7 @@ jobs:
           "path=$($bundle.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: Upload to Google Play
+        if: ${{ !inputs.prepare_device_apk }}
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
@@ -139,7 +196,51 @@ jobs:
           track: ${{ inputs.track }}
           status: ${{ inputs.release_status }}
 
+      - name: Setup Python for device APK preparation
+        if: inputs.prepare_device_apk
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install device APK helper dependencies and run checks
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s scripts/android -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Prepare and verify production-signed device APK
+        if: inputs.prepare_device_apk
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          BUNDLE_PATH: ${{ steps.aab.outputs.path }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+        run: |
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/lib/apksigner.jar'
+          python scripts/android/prepare_device_apk.py `
+            --bundle "$env:BUNDLE_PATH" `
+            --version-code "$env:PASSI_ANDROID_VERSION_CODE" `
+            --release-status "$env:RELEASE_STATUS" `
+            --output "$env:RUNNER_TEMP/passi-device-apk" `
+            --apksigner "$apksigner"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified device APK
+        if: inputs.prepare_device_apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: Passi-${{ inputs.display_version }}-device-apk
+          path: |
+            ${{ runner.temp }}/passi-device-apk/*.apk
+            ${{ runner.temp }}/passi-device-apk/toc.json
+            ${{ runner.temp }}/passi-device-apk/metadata.json
+          if-no-files-found: error
+
       - name: Tag release
+        if: ${{ !inputs.prepare_device_apk }}
         shell: pwsh
         env:
           DISPLAY_VERSION: ${{ inputs.display_version }}
@@ -149,3 +250,114 @@ jobs:
           git tag $tag
           git push origin $tag
           if ($LASTEXITCODE -ne 0) { Write-Warning "Could not push tag $tag (it may already exist)"; exit 0 }
+
+  download-device-apk:
+    needs: validate-dispatch
+    if: inputs.download_version_code != '' && inputs.production_review_version_code == ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate existing APK download
+        shell: pwsh
+        env:
+          PREPARE_DEVICE_APK: ${{ inputs.prepare_device_apk }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+          VERSION_CODE: ${{ inputs.download_version_code }}
+        run: |
+          if ($env:PREPARE_DEVICE_APK -ne 'true' -or $env:RELEASE_STATUS -ne 'draft' -or $env:VERSION_CODE -notmatch '^\d+$') {
+            throw 'Existing APK download requires prepare_device_apk=true, release_status=draft and a numeric version code.'
+          }
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install helper dependencies and run checks
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m unittest discover -s scripts/android -p 'test_*.py' -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Download and verify existing production-signed APKs
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ inputs.download_version_code }}
+        run: |
+          $apksigner = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0/lib/apksigner.jar'
+          python scripts/android/prepare_device_apk.py `
+            --download-only `
+            --version-code "$env:VERSION_CODE" `
+            --release-status draft `
+            --output "$env:RUNNER_TEMP/passi-device-apk" `
+            --apksigner "$apksigner"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload verified device APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: Passi-${{ inputs.display_version }}-device-apk
+          path: |
+            ${{ runner.temp }}/passi-device-apk/*.apk
+            ${{ runner.temp }}/passi-device-apk/toc.json
+            ${{ runner.temp }}/passi-device-apk/metadata.json
+          if-no-files-found: error
+
+  production-review:
+    needs: validate-dispatch
+    if: inputs.production_review_version_code != '' && inputs.download_version_code == ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate production review request
+        shell: pwsh
+        env:
+          TRACK: ${{ inputs.track }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+          PREPARE_DEVICE_APK: ${{ inputs.prepare_device_apk }}
+          VERSION_CODE: ${{ inputs.production_review_version_code }}
+        run: |
+          if ($env:TRACK -ne 'production' -or $env:RELEASE_STATUS -ne 'draft' -or
+              $env:PREPARE_DEVICE_APK -ne 'false' -or $env:VERSION_CODE -notmatch '^\d+$') {
+            throw 'Production review requires track=production, release_status=draft, prepare_device_apk=false and a numeric version code.'
+          }
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Play API dependencies
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Inspect or submit production review
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ inputs.production_review_version_code }}
+          REVIEW_MODE: ${{ inputs.production_review_mode }}
+        run: |
+          python scripts/android/submit_production_review.py `
+            --version-code "$env:VERSION_CODE" `
+            --mode "$env:REVIEW_MODE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

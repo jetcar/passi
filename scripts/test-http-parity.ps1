@@ -10,6 +10,11 @@ function Set-ContractEnvironment([string]$Name,$Value){
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repository = Split-Path -Parent $PSScriptRoot
+$rustTargetDir = if ([string]::IsNullOrWhiteSpace($env:PASSI_RUST_TARGET_DIR)) {
+    Join-Path $repository 'backend-rust/target'
+} else {
+    [IO.Path]::GetFullPath($env:PASSI_RUST_TARGET_DIR)
+}
 $run = [Guid]::NewGuid().ToString('N')
 $results = Join-Path $repository "BackendContractTests/TestResults/http-parity-$run"
 $savedBase = $env:PASSI_CONTRACT_HTTP_BASE_URL
@@ -128,7 +133,7 @@ try {
         Write-Output "Reference API tests: $($referenceCounters.passed) passed; DoNotSendMail=$DoNotSendMail. Evidence: $results"
         return
     }
-    Invoke-ParityCommand @('cargo', 'build', '--manifest-path', 'backend-rust/Cargo.toml', '--locked', '--target-dir', 'backend-rust/target')
+    Invoke-ParityCommand @('cargo', 'build', '--manifest-path', 'backend-rust/Cargo.toml', '--locked', '--target-dir', $rustTargetDir)
     $env:PASSI_RUST_LISTEN = '127.0.0.1:0'
     if ($SessionApi) {
         # Reference setup has already validated dedicated synthetic loopback stores.
@@ -138,7 +143,7 @@ try {
     }
     $stdout = Join-Path $results 'rust.stdout.log'
     $stderr = Join-Path $results 'rust.stderr.log'
-    $rustProcess = Start-Process -FilePath 'rtk' -ArgumentList @('bypass', (Join-Path $repository 'backend-rust/target/debug/passi-backend.exe')) -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    $rustProcess = Start-Process -FilePath 'rtk' -ArgumentList @('bypass', (Join-Path $rustTargetDir 'debug/passi-backend.exe')) -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     $address = $null
     for ($attempt = 0; $attempt -lt 100; $attempt++) {
         if ($rustProcess.HasExited) { throw "Rust server exited: $(Get-Content $stderr -Raw)" }

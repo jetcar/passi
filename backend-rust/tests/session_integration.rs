@@ -70,7 +70,9 @@ async fn stores() -> (
     let redis_url = std::env::var("PASSI_CONTRACT_REDIS_URL").unwrap();
     let config =
         guarded_settings(&pg_url, &redis_url, &run).expect("isolated session contract stores");
-    let (client, connection) = config.connect(NoTls).await.unwrap();
+    let (client, connection) = passi_backend::pg_pool::connect_config(&config)
+        .await
+        .unwrap();
     tokio::spawn(async move {
         connection.await.unwrap();
     });

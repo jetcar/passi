@@ -288,14 +288,33 @@ impl LoginBackend {
                 )
                 .await?;
                 let status = response.status();
-                let bytes = response.bytes().await?;
-                if bytes.len() > 1_048_576 {
-                    return Err(std::io::Error::other("Login backend response too large").into());
-                }
+                let bytes = bounded_response(response, 1_048_576).await?;
                 Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
             }
         }
     }
+}
+
+/// Bound bytes retained when reading a trusted upstream response, including
+/// chunked responses that do not declare a Content-Length.
+pub(crate) async fn bounded_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, Box<dyn std::error::Error + Send + Sync>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(std::io::Error::other("Backend response too large").into());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit.saturating_sub(body.len()) {
+            return Err(std::io::Error::other("Backend response too large").into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 // Rejection sampling preserves uniform bounds without modulo bias.
@@ -456,6 +475,77 @@ fn failure() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn local_response(
+        wire: &'static [u8],
+    ) -> (reqwest::Response, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let peer = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if socket.read(&mut byte).await.unwrap() == 0 {
+                    return;
+                }
+                request.push(byte[0]);
+            }
+            socket.write_all(wire).await.unwrap();
+            let mut buffer = [0; 1024];
+            while matches!(socket.read(&mut buffer).await, Ok(n) if n > 0) {}
+        });
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap();
+        (response, peer)
+    }
+
+    #[tokio::test]
+    async fn production_response_limit_accepts_exact_boundary() {
+        let (response, peer) = local_response(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nabcd",
+        )
+        .await;
+        assert_eq!(bounded_response(response, 4).await.unwrap(), b"abcd");
+        tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_response_limit_rejects_declared_size_before_body() {
+        let (response, peer) =
+            local_response(b"HTTP/1.1 200 OK\r\nContent-Length: 500000000\r\n\r\n").await;
+        let error = bounded_response(response, 4).await.unwrap_err();
+        assert_eq!(error.to_string(), "Backend response too large");
+        tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn production_response_limit_rejects_chunked_overflow_without_eof() {
+        let (response, peer) = local_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n1\r\ne\r\n",
+        )
+        .await;
+        let error = bounded_response(response, 4).await.unwrap_err();
+        assert_eq!(error.to_string(), "Backend response too large");
+        tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[test]
     fn explicit_transport_configuration_cannot_escape_loopback() {

@@ -46,15 +46,19 @@ mod oidc_logout;
 pub use oidc_logout::configured as oidc_logout_configured;
 pub mod observability;
 pub mod oidc_token;
-mod pg_pool;
+pub mod pg_pool;
 pub mod postgres_store;
 pub mod redis_codec;
 pub mod redis_store;
 pub mod sessions;
 mod signature;
+pub(crate) mod signing_keys;
 pub mod signup_email;
 mod smart_home_bff;
 mod smarthome_schedules;
 pub mod transport_tls;
 mod web_login;
+
+#[cfg(test)]
+mod connection_recovery_tests;
 pub mod webapp_static;

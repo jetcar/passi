@@ -72,7 +72,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .parse()
                 .map_err(|_| "Invalid session timeout")?;
             let (client, connection) =
-                tokio_postgres::connect(&postgres_url, tokio_postgres::NoTls)
+                passi_backend::pg_pool::connect(&postgres_url, tokio_postgres::NoTls)
                     .await
                     .map_err(|_| "PostgreSQL connection failed")?;
             tokio::spawn(async move {
@@ -129,9 +129,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 state = state.with_login(login);
             }
             if let Some(url) = oidc_database {
-                let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
-                    .await
-                    .map_err(|_| "OIDC PostgreSQL connection failed")?;
+                let (client, connection) =
+                    passi_backend::pg_pool::connect(&url, tokio_postgres::NoTls)
+                        .await
+                        .map_err(|_| "OIDC PostgreSQL connection failed")?;
                 tokio::spawn(async move {
                     if connection.await.is_err() {
                         eprintln!("OIDC PostgreSQL connection closed with an error");

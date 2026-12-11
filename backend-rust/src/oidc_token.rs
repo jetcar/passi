@@ -22,7 +22,7 @@ use subtle::ConstantTimeEq;
 
 pub struct TokenExchange {
     redis: RedisStore,
-    database: Option<tokio_postgres::Client>,
+    database: Option<crate::pg_pool::ReconnectingClient>,
     key: RsaPrivateKey,
     kid: String,
     issuer: String,
@@ -186,7 +186,7 @@ impl TokenExchange {
                     "Token PostgreSQL requires matching isolated synthetic run configuration",
                 );
             }
-            let (client, driver) = tokio_postgres::connect(&connection, tokio_postgres::NoTls)
+            let (client, driver) = crate::pg_pool::connect(&connection, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Token PostgreSQL connection failed")?;
             tokio::spawn(async move {
@@ -249,7 +249,7 @@ impl TokenExchange {
         }
         let database = if let Some(connection) = setting("PASSI_OIDC_POSTGRES_URL") {
             validate_production_database(&connection)?;
-            let (client, driver) = tokio_postgres::connect(&connection, tokio_postgres::NoTls)
+            let (client, driver) = crate::pg_pool::connect(&connection, tokio_postgres::NoTls)
                 .await
                 .map_err(|_| "Token PostgreSQL connection failed")?;
             tokio::spawn(async move {

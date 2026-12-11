@@ -13,7 +13,7 @@ use x509_cert::der::Decode;
 pub struct CheckBackend {
     transport: CheckTransport,
     redis: RedisStore,
-    database: Option<tokio_postgres::Client>,
+    database: Option<crate::pg_pool::ReconnectingClient>,
 }
 
 enum CheckTransport {
@@ -50,10 +50,7 @@ impl CheckTransport {
                 )
                 .await?;
                 let status = response.status();
-                let body = response.bytes().await?;
-                if body.len() > 1_048_576 {
-                    return Err(std::io::Error::other("Check backend response too large").into());
-                }
+                let body = crate::oidc_login::bounded_response(response, 1_048_576).await?;
                 Ok((status, String::from_utf8_lossy(&body).into_owned()))
             }
         }
@@ -216,7 +213,7 @@ impl CheckBackend {
                                 );
                             }
                             let (client, connection_task) =
-                                tokio_postgres::connect(&connection, tokio_postgres::NoTls)
+                                crate::pg_pool::connect(&connection, tokio_postgres::NoTls)
                                     .await
                                     .map_err(|_| "Synthetic Check PostgreSQL connection failed")?;
                             tokio::spawn(async move {
@@ -245,7 +242,7 @@ impl CheckBackend {
                         Some(connection) => {
                             validate_production_database(&connection)?;
                             let (client, connection_task) =
-                                tokio_postgres::connect(&connection, tokio_postgres::NoTls)
+                                crate::pg_pool::connect(&connection, tokio_postgres::NoTls)
                                     .await
                                     .map_err(|_| "Check PostgreSQL connection failed")?;
                             tokio::spawn(async move {

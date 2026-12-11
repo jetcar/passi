@@ -21,7 +21,7 @@ pub(crate) async fn endpoint(
         Err((value, empty)) => return invalid_account(&value, empty, headers),
     };
     let thumbprint = bind_string(query, "thumbprint");
-    let client = state.postgres.client();
+    let client = state.postgres.client().read().await;
     let result = async {
         let owner = client
             .query_opt(
@@ -32,7 +32,7 @@ pub(crate) async fn endpoint(
             )
             .await?;
         if let Some(owner) = owner {
-            delete_user(client, owner.try_get("Id")?).await?;
+            delete_user(&*client, owner.try_get("Id")?).await?;
         }
         Ok::<(), tokio_postgres::Error>(())
     }

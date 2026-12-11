@@ -35,7 +35,7 @@ pub struct SmartHomeState {
     issuer: String,
     audience: String,
     client: reqwest::Client,
-    keys: Mutex<Option<Vec<(String, RsaPublicKey)>>>,
+    keys: crate::signing_keys::SigningKeys<(String, RsaPublicKey)>,
     certificate: Option<PathBuf>,
     private_key: Option<PathBuf>,
     tls_address: Option<SocketAddr>,
@@ -289,7 +289,7 @@ impl SmartHomeState {
             issuer: format!("{}/openidc", cfg.issuer_base_url.trim_end_matches('/')),
             audience: cfg.audience,
             client,
-            keys: Mutex::new(None),
+            keys: crate::signing_keys::SigningKeys::default(),
             enrollment_limits: Mutex::new(HashMap::new()),
             certificate: Some(certificate),
             private_key: Some(private_key),
@@ -356,7 +356,7 @@ impl SmartHomeState {
             issuer: format!("{}/openidc", authority.as_str().trim_end_matches('/')),
             audience: cfg.audience,
             client,
-            keys: Mutex::new(None),
+            keys: crate::signing_keys::SigningKeys::default(),
             certificate,
             private_key,
             tls_address,
@@ -391,7 +391,7 @@ impl SmartHomeState {
             issuer: issuer.to_owned(),
             audience: audience.to_owned(),
             client,
-            keys: Mutex::new(None),
+            keys: crate::signing_keys::SigningKeys::default(),
             certificate: None,
             private_key: None,
             tls_address: None,
@@ -439,6 +439,50 @@ impl SmartHomeState {
         }
         serde_json::from_slice(&bytes).ok()
     }
+    async fn load_keys(&self) -> Option<Vec<(String, RsaPublicKey)>> {
+        let metadata = self
+            .document(&format!("{}/.well-known/openid-configuration", self.issuer))
+            .await?;
+        let jwks_uri = metadata.get("jwks_uri")?.as_str()?;
+        let expected_jwks = [
+            format!("{}/jwks", self.issuer),
+            format!("{}/.well-known/jwks", self.issuer),
+        ];
+        if metadata.get("issuer")?.as_str() != Some(&self.issuer)
+            || !expected_jwks.iter().any(|value| value == jwks_uri)
+        {
+            return None;
+        }
+        let jwks = self.document(jwks_uri).await?;
+        let list = jwks.get("keys")?.as_array()?;
+        if list.len() > 32 {
+            return None;
+        }
+        let mut keys = Vec::new();
+        for key in list {
+            if key.get("kty")?.as_str() != Some("RSA") {
+                continue;
+            }
+            if key.get("use").is_some_and(|v| v.as_str() != Some("sig"))
+                || key.get("alg").is_some_and(|v| v.as_str() != Some("RS256"))
+            {
+                continue;
+            }
+            let n = URL_SAFE_NO_PAD.decode(key.get("n")?.as_str()?).ok()?;
+            let e = URL_SAFE_NO_PAD.decode(key.get("e")?.as_str()?).ok()?;
+            if !(256..=1024).contains(&n.len()) || e.len() > 8 {
+                return None;
+            }
+            keys.push((
+                key.get("kid")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned(),
+                RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e)).ok()?,
+            ));
+        }
+        Some(keys)
+    }
     async fn authenticate(&self, token: &str) -> Option<Value> {
         if token.len() > 65536 {
             return None;
@@ -453,56 +497,17 @@ impl SmartHomeState {
         }
         let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).ok()?).ok()?;
         let signature = URL_SAFE_NO_PAD.decode(parts[2]).ok()?;
-        let mut cached = self.keys.lock().await;
-        if cached.is_none() {
-            let metadata = self
-                .document(&format!("{}/.well-known/openid-configuration", self.issuer))
-                .await?;
-            let jwks_uri = metadata.get("jwks_uri")?.as_str()?;
-            let expected_jwks = [
-                format!("{}/jwks", self.issuer),
-                format!("{}/.well-known/jwks", self.issuer),
-            ];
-            if metadata.get("issuer")?.as_str() != Some(&self.issuer)
-                || !expected_jwks.iter().any(|value| value == jwks_uri)
-            {
-                return None;
-            }
-            let jwks = self.document(jwks_uri).await?;
-            let list = jwks.get("keys")?.as_array()?;
-            if list.is_empty() || list.len() > 32 {
-                return None;
-            }
-            let mut keys = Vec::new();
-            for key in list {
-                if key.get("kty")?.as_str() != Some("RSA") {
-                    continue;
-                }
-                if key.get("use").is_some_and(|v| v.as_str() != Some("sig"))
-                    || key.get("alg").is_some_and(|v| v.as_str() != Some("RS256"))
-                {
-                    continue;
-                }
-                let n = URL_SAFE_NO_PAD.decode(key.get("n")?.as_str()?).ok()?;
-                let e = URL_SAFE_NO_PAD.decode(key.get("e")?.as_str()?).ok()?;
-                if !(256..=1024).contains(&n.len()) || e.len() > 8 {
-                    return None;
-                }
-                keys.push((
-                    key.get("kid")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_owned(),
-                    RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
-                        .ok()?,
-                ));
-            }
-            *cached = Some(keys);
-        }
-        let message = format!("{}.{}", parts[0], parts[1]);
         let kid = head.get("kid").and_then(Value::as_str);
+        let cached = self
+            .keys
+            .get(
+                |(id, _)| kid.is_none_or(|k| k == id),
+                || async { self.load_keys().await.ok_or(()) },
+            )
+            .await
+            .ok()?;
+        let message = format!("{}.{}", parts[0], parts[1]);
         if !cached
-            .as_ref()?
             .iter()
             .filter(|(id, _)| kid.is_none_or(|k| k == id))
             .any(|(_, key)| {
@@ -2146,5 +2151,52 @@ mod forwarded_tests {
             forwarded_client(&headers).map(|ip| ip.to_string()),
             Some("198.51.100.7".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod signing_key_tests {
+    use super::*;
+    use crate::signing_keys::test_support::{Issuer, permit_refresh};
+    #[tokio::test]
+    #[ignore = "requires PASSI_TEST_RECOVERY_POSTGRES isolated PostgreSQL"]
+    async fn smarthome_authentication_observes_rotated_revoked_and_unavailable_keys() {
+        let peer = Issuer::start().await;
+        let database = crate::pg_pool::DbPool::connect(
+            &std::env::var("PASSI_TEST_RECOVERY_POSTGRES").unwrap(),
+            1,
+        )
+        .await
+        .unwrap();
+        let state = SmartHomeState {
+            database,
+            issuer: format!("{}openidc", peer.origin),
+            audience: "test-client".into(),
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            keys: Default::default(),
+            certificate: None,
+            private_key: None,
+            tls_address: None,
+            trust_forwarded_proto: false,
+            enrollment_limits: Mutex::new(HashMap::new()),
+            has_schedules_schema: false,
+        };
+        assert!(state.authenticate(&peer.token("old")).await.is_some());
+        peer.rotate("new").await;
+        assert!(state.authenticate(&peer.token("new")).await.is_none());
+        assert_eq!(peer.count(), 1);
+        permit_refresh(&state.keys, false).await;
+        assert!(state.authenticate(&peer.token("new")).await.is_some());
+        assert!(state.authenticate(&peer.token("old")).await.is_none());
+        assert_eq!(peer.count(), 2);
+        *peer.document.lock().await = json!({"keys":[]});
+        permit_refresh(&state.keys, true).await;
+        assert!(state.authenticate(&peer.token("new")).await.is_none());
+        peer.rotate("new").await;
+        permit_refresh(&state.keys, false).await;
+        assert!(state.authenticate(&peer.token("new")).await.is_some());
+        peer.server.abort();
+        permit_refresh(&state.keys, true).await;
+        assert!(state.authenticate(&peer.token("new")).await.is_none());
     }
 }

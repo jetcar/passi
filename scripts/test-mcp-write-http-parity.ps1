@@ -5,6 +5,7 @@ $PublicBaseMode='configured'
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version Latest
 $repository=Split-Path -Parent $PSScriptRoot
+$rustTargetDir=if([string]::IsNullOrWhiteSpace($env:PASSI_RUST_TARGET_DIR)){Join-Path $repository 'backend-rust/target'}else{[IO.Path]::GetFullPath($env:PASSI_RUST_TARGET_DIR)}
 $run=[Guid]::NewGuid().ToString('N')
 $container="passi-news-contract-$run"
 $database="passi_news_contract_$run"
@@ -65,12 +66,12 @@ try {
  $configHash=(Get-FileHash $config -Algorithm SHA256).Hash
  Invoke-Checked @('dotnet','test','BackendContractTests/BackendContractTests.csproj','--no-build','--filter',$category,'--results-directory',"$results/dotnet",'--logger','trx;LogFileName=dotnet.trx')
  $referenceNames=Counters 'dotnet'
- if($referenceNames.Count -ne 5){throw 'Expected all 5 MCP write cases'}
+ if($referenceNames.Count -ne 6){throw 'Expected all 6 MCP write cases'}
  if((Get-FileHash $config -Algorithm SHA256).Hash -cne $configHash){throw 'Measured fixture changed configuration'}
  if(!$ReferenceOnly){
-  Invoke-Checked @('cargo','build','--manifest-path','backend-rust/Cargo.toml','--locked','--target-dir','backend-rust/target')
+  Invoke-Checked @('cargo','build','--manifest-path','backend-rust/Cargo.toml','--locked','--target-dir',$rustTargetDir)
   $env:PASSI_RUST_LISTEN='127.0.0.1:0'
-  $rust=Start-Process -FilePath 'rtk' -ArgumentList @('bypass',(Join-Path $repository 'backend-rust/target/debug/passi-backend.exe')) -WindowStyle Hidden -PassThru -RedirectStandardOutput "$results/rust.stdout.log" -RedirectStandardError "$results/rust.stderr.log"
+  $rust=Start-Process -FilePath 'rtk' -ArgumentList @('bypass',(Join-Path $rustTargetDir 'debug/passi-backend.exe')) -WindowStyle Hidden -PassThru -RedirectStandardOutput "$results/rust.stdout.log" -RedirectStandardError "$results/rust.stderr.log"
   $address=$null
   for($i=0;$i -lt 100;$i++){
    if($rust.HasExited){throw "Rust exited: $(Get-Content "$results/rust.stderr.log" -Raw)"}

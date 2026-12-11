@@ -160,5 +160,18 @@ public sealed class McpReadHttpContractTests
         using var response=await Send("initialize",Init(),null);Assert.That((int)response.StatusCode,Is.EqualTo(401));
         Assert.That(response.Headers.WwwAuthenticate.Select(x=>x.ToString()),Has.Some.EndsWith("/.well-known/oauth-protected-resource/mcp\""));
     }
+    [Test] public async Task InvalidGetArgumentsAreBindingErrorsWithoutMutation()
+    {
+        var before=await Snapshot();
+        foreach(var arguments in new[]{"{}","{\"slug\":{}}","{\"slug\":42}"})
+        {
+            await Initialize();
+            using var response=await Send("tools/call",new JsonObject{["name"]="get_post",["arguments"]=JsonNode.Parse(arguments)});
+            var result=await Rpc(response);
+            Assert.That(JsonNode.DeepEquals(result,new JsonObject{["isError"]=true,["content"]=new JsonArray(new JsonObject{["type"]="text",["text"]="An error occurred invoking 'get_post'."})}),Is.True,()=>result.ToJsonString());
+            Assert.That(await Snapshot(),Is.EqualTo(before));
+        }
+    }
+
 }
 

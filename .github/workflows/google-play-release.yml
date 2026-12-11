@@ -37,6 +37,19 @@ on:
         required: false
         default: ''
         type: string
+      production_review_version_code:
+        description: Inspect or submit an existing Play bundle to production review (no rebuild)
+        required: false
+        default: ''
+        type: string
+      production_review_mode:
+        description: Inspect Play state first; submit requests production review
+        required: false
+        default: inspect
+        type: choice
+        options:
+          - inspect
+          - submit
 
 permissions:
   contents: write # push the android-v<version> release tag
@@ -46,8 +59,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate-dispatch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reject conflicting release modes
+        env:
+          DOWNLOAD_VERSION_CODE: ${{ inputs.download_version_code }}
+          PRODUCTION_REVIEW_VERSION_CODE: ${{ inputs.production_review_version_code }}
+        run: |
+          if [[ -n "$DOWNLOAD_VERSION_CODE" && -n "$PRODUCTION_REVIEW_VERSION_CODE" ]]; then
+            echo 'Choose either an APK download or a production review request.' >&2
+            exit 1
+          fi
+
   release-android:
-    if: inputs.download_version_code == ''
+    needs: validate-dispatch
+    if: inputs.download_version_code == '' && inputs.production_review_version_code == ''
     runs-on: windows-latest
     env:
       ANDROID_NATIVE_DIR: android-native
@@ -225,7 +252,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Warning "Could not push tag $tag (it may already exist)"; exit 0 }
 
   download-device-apk:
-    if: inputs.download_version_code != ''
+    needs: validate-dispatch
+    if: inputs.download_version_code != '' && inputs.production_review_version_code == ''
     runs-on: windows-latest
     permissions:
       contents: read
@@ -287,3 +315,49 @@ jobs:
             ${{ runner.temp }}/passi-device-apk/toc.json
             ${{ runner.temp }}/passi-device-apk/metadata.json
           if-no-files-found: error
+
+  production-review:
+    needs: validate-dispatch
+    if: inputs.production_review_version_code != '' && inputs.download_version_code == ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate production review request
+        shell: pwsh
+        env:
+          TRACK: ${{ inputs.track }}
+          RELEASE_STATUS: ${{ inputs.release_status }}
+          PREPARE_DEVICE_APK: ${{ inputs.prepare_device_apk }}
+          VERSION_CODE: ${{ inputs.production_review_version_code }}
+        run: |
+          if ($env:TRACK -ne 'production' -or $env:RELEASE_STATUS -ne 'draft' -or
+              $env:PREPARE_DEVICE_APK -ne 'false' -or $env:VERSION_CODE -notmatch '^\d+$') {
+            throw 'Production review requires track=production, release_status=draft, prepare_device_apk=false and a numeric version code.'
+          }
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Play API dependencies
+        shell: pwsh
+        run: |
+          python -m pip install 'google-auth>=2.40,<3' 'requests>=2.32.4,<3'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Inspect or submit production review
+        shell: pwsh
+        env:
+          GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
+          VERSION_CODE: ${{ inputs.production_review_version_code }}
+          REVIEW_MODE: ${{ inputs.production_review_mode }}
+        run: |
+          python scripts/android/submit_production_review.py `
+            --version-code "$env:VERSION_CODE" `
+            --mode "$env:REVIEW_MODE"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

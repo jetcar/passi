@@ -21,6 +21,7 @@ from urllib.parse import quote
 PACKAGE = "com.passi.cloud.passi_android"
 TRACK = "codex-device-check-20261211"
 EXPECTED_CERT = "37a2106013b7072c4fbbbdced028e116de7ae74911dfe6c1d524662f91cff400"
+PREVIOUS_PRODUCTION_CERT = "7759189e2d0eb43288627a044dc2c4117d282dc860c383a3a992871d631e53a1"
 API = "https://androidpublisher.googleapis.com/androidpublisher/v3/applications"
 UPLOAD_API = "https://androidpublisher.googleapis.com/upload/androidpublisher/v3/applications"
 
@@ -150,15 +151,20 @@ def wait_for_generated(session, version_code, *, attempts=40, sleep=time.sleep, 
         if response.status_code == 200:
             groups = response.json().get("generatedApks", [])
             print("Generated APKs: " + generated_diagnostic(groups))
-            for group in groups:
-                if normalize_certificate(group.get("certificateSha256Hash")) == EXPECTED_CERT:
+            # Play can index a rotated APK under its original signing key. Metadata
+            # only selects candidates; the downloaded APK must still verify with
+            # EXPECTED_CERT for SDK 36 before it can become a successful artifact.
+            for certificate in (EXPECTED_CERT, PREVIOUS_PRODUCTION_CERT):
+                candidates = [group for group in groups
+                              if normalize_certificate(group.get("certificateSha256Hash")) == certificate]
+                for group in candidates:
                     download_id = group.get("generatedUniversalApk", {}).get("downloadId")
                     if download_id:
                         return {"kind": "universal", "downloadIds": [safe_download_id(download_id)]}
-            if allow_splits:
-                for group in groups:
-                    if normalize_certificate(group.get("certificateSha256Hash")) == EXPECTED_CERT and group.get("generatedSplitApks"):
-                        return split_selection(group)
+                if allow_splits:
+                    for group in candidates:
+                        if group.get("generatedSplitApks"):
+                            return split_selection(group)
             # APK generation can finish asynchronously, including for a rotated key.
         elif response.status_code not in (404, 409, 429, 500, 502, 503, 504) or attempt + 1 == attempts:
             raise PreparationError(f"Read generated APKs: HTTP {response.status_code}; draft remains saved.")
@@ -199,6 +205,7 @@ def download_one_and_verify(session, download_id, version_code, apk, apksigner):
         if match:
             signer_hashes.append(match[1].lower())
     if verification.returncode != 0 or signer_hashes != [EXPECTED_CERT]:
+        print("APK signature verification: " + json.dumps({"exitCode": verification.returncode, "sdk36Signers": signer_hashes}))
         raise PreparationError("Downloaded APK signature verification failed; do not install this APK.")
     return digest.hexdigest()
 

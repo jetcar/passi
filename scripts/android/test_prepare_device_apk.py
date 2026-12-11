@@ -111,6 +111,7 @@ class PrepareDeviceApkTests(unittest.TestCase):
             (f"Source Stamp Signer certificate SHA-256 digest: {subject.EXPECTED_CERT}\n", False),
             (f"Signer (minSdkVersion=24, maxSdkVersion=32) certificate SHA-256 digest: {subject.EXPECTED_CERT}\n", False),
             (f"Signer #1 certificate SHA-256 digest: {'0' * 64}\n", False),
+            (f"Signer #1 certificate SHA-256 digest: {subject.PREVIOUS_PRODUCTION_CERT}\n", False),
         ]:
             with self.subTest(stdout=stdout), patch.object(subject.subprocess, "run", return_value=Mock(returncode=0, stdout=stdout)):
                 if succeeds:
@@ -174,6 +175,22 @@ class PrepareDeviceApkTests(unittest.TestCase):
         self.assertNotIn("SECRET", output.getvalue())
         self.assertIn('"signingKeys": 2', output.getvalue())
         self.assertIn("0" * 64, output.getvalue())
+
+    def test_previous_production_metadata_can_select_candidate_but_current_key_has_priority(self):
+        legacy = {"certificateSha256Hash": subject.PREVIOUS_PRODUCTION_CERT,
+                  "generatedUniversalApk": {"downloadId": "rotated-candidate"}}
+        current = {"certificateSha256Hash": subject.EXPECTED_CERT,
+                   "generatedUniversalApk": {"downloadId": "current"}}
+        for groups, expected_id in (([legacy], "rotated-candidate"), ([legacy, current], "current")):
+            self.session.request.return_value = response({"generatedApks": groups})
+            with redirect_stdout(io.StringIO()):
+                selected = subject.wait_for_generated(self.session, 1033, attempts=1)
+            self.assertEqual(selected["downloadIds"], [expected_id])
+
+        self.session.request.return_value = response({"generatedApks": [legacy, self.split_group()]})
+        with redirect_stdout(io.StringIO()):
+            selected = subject.wait_for_generated(self.session, 1033, attempts=1)
+        self.assertEqual(selected["kind"], "splits")
 
     def test_split_ids_and_targeting_paths_cannot_escape_directory(self):
         for value in ("../escape", r"..\escape", "a/b", "C:escape", "%2e%2e", "CON", "lpt1", "a\nsecret"):

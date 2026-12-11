@@ -6,7 +6,7 @@ on:
       - main
       - master
     paths-ignore:
-      # These never affect the backend images; skip the rebuild + redeploy for them.
+      # These never affect the backend images; skip image publication for them.
       - 'android-native/**'
       - 'ios/**'
       - '.github/**'
@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-${{ github.ref }}
+  group: publish-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -62,7 +62,7 @@ jobs:
           tags: |
             ${{ matrix.image }}:latest
             ${{ matrix.image }}:${{ github.run_number }}
-            ${{ matrix.image }}:${{ steps.version.outputs.sha_short }}
+            ${{ matrix.image }}:${{ github.sha }}
             ${{ matrix.image }}:${{ steps.version.outputs.branch }}
           cache-from: type=registry,ref=${{ matrix.image }}:latest
           cache-to: type=inline
@@ -70,33 +70,4 @@ jobs:
       - name: Image digest
         run: echo "Image built and pushed successfully for ${{ matrix.name }}"
 
-  deploy-to-passi-cloud:
-    runs-on: ubuntu-latest
-    needs: build-and-push
-    if: github.ref_name == 'main' || github.ref_name == 'master'
-    steps:
-      - name: Deploy on passi.cloud via SSH
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.PASSI_CLOUD_SSH_HOST }}
-          username: ${{ secrets.PASSI_CLOUD_SSH_USERNAME }}
-          key: ${{ secrets.PASSI_CLOUD_SSH_PRIVATE_KEY }}
-          passphrase: ${{ secrets.PASSI_CLOUD_SSH_PASSPHRASE }}
-          port: ${{ secrets.PASSI_CLOUD_SSH_PORT || '22' }}
-          script_stop: true
-          script: |
-            set -e
-            cd /home/jetcarq/passi
-            # run.sh pulls the repo itself, but bash keeps executing the copy it started with, so update first
-            # to run this commit's run.sh.
-            git checkout .
-            git pull
-            chmod +x ./run.sh
-            ./run.sh
-            # Reclaim disk: drop images/build cache no running container uses and cap the journal.
-            # Best-effort — a cleanup failure must not fail the deploy.
-            DOCKER="docker"; docker info >/dev/null 2>&1 || DOCKER="sudo -n docker"
-            $DOCKER image prune -a -f || true
-            $DOCKER builder prune -a -f || true
-            sudo -n journalctl --vacuum-size=200M || true
-            df -h /
+  # Production rollout is owned by jetcar/passi-infra. Images are published only.

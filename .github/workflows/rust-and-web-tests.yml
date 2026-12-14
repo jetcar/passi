@@ -1,0 +1,52 @@
+name: Rust & Web CI
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'backend-rust/**'
+      - 'WebApp/vue-project/**'
+      - 'OpenIDC/vue-project/**'
+      - '.github/workflows/rust-and-web-tests.yml'
+  push:
+    branches: [ main ]
+    paths:
+      - 'backend-rust/**'
+      - 'WebApp/vue-project/**'
+      - 'OpenIDC/vue-project/**'
+      - '.github/workflows/rust-and-web-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --manifest-path backend-rust/Cargo.toml --check
+      - run: cargo clippy --manifest-path backend-rust/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path backend-rust/Cargo.toml --locked
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build WebApp Vue
+        working-directory: WebApp/vue-project
+        run: |
+          npm install --no-audit --no-fund
+          npm run type-check
+          npm run build-only
+      - name: Build and test OpenIDC Vue
+        working-directory: OpenIDC/vue-project
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund
+          npm run build
+          npm test

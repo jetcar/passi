@@ -14,6 +14,7 @@ pub struct CheckBackend {
     transport: CheckTransport,
     redis: RedisStore,
     database: Option<crate::pg_pool::ReconnectingClient>,
+    user_access: Option<crate::user_access::UserAccessPolicy>,
 }
 
 enum CheckTransport {
@@ -222,10 +223,14 @@ impl CheckBackend {
                             Some(client)
                         }
                     };
+                    let user_access =
+                        crate::user_access::UserAccessPolicy::from_environment(Some(&run), false)
+                            .await?;
                     Ok(Some(Self {
                         transport: CheckTransport::Contract(backend),
                         redis,
                         database,
+                        user_access,
                     }))
                 }
                 None => {
@@ -253,6 +258,8 @@ impl CheckBackend {
                             Some(client)
                         }
                     };
+                    let user_access =
+                        crate::user_access::UserAccessPolicy::from_environment(None, true).await?;
                     let client = reqwest::Client::builder()
                         .redirect(reqwest::redirect::Policy::none())
                         .no_proxy()
@@ -267,6 +274,7 @@ impl CheckBackend {
                         },
                         redis,
                         database,
+                        user_access,
                     }))
                 }
             },
@@ -511,6 +519,19 @@ impl CheckBackend {
             return Err(ProofFailure::Bad("Invalid Signature".into()));
         }
         let bind = |name| crate::http_sessions::bind_string(query, name);
+        let resource = bind("resource");
+        if crate::user_access::service_id(resource.as_deref()).is_none() {
+            return Err(ProofFailure::Bad("Invalid resource".into()));
+        }
+        if let Some(policy) = &self.user_access {
+            let allowed = policy
+                .allows(username.as_deref().unwrap_or_default(), resource.as_deref())
+                .await
+                .map_err(|_| ProofFailure::Internal)?;
+            if !allowed {
+                return Err(ProofFailure::Bad("Service access denied".into()));
+            }
+        }
         let code = uuid::Uuid::new_v4().simple().to_string();
         let redirect = bind("redirect_uri").ok_or(ProofFailure::Internal)?;
         let now = Utc::now() + chrono::Duration::minutes(5);
@@ -539,6 +560,7 @@ impl CheckBackend {
             client_id: bind("client_id"),
             subject: username,
             redirect_uri: Some(redirect.clone()),
+            resource,
             scopes: bind("scope")
                 .map(|v| v.split(' ').map(str::to_owned).collect())
                 .unwrap_or_else(|| vec!["openid".into(), "profile".into(), "email".into()]),

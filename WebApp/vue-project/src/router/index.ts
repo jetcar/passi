@@ -60,6 +60,11 @@ const router = createRouter({
             component: () => import('../views/UserInfo.vue')
         },
         {
+            path: '/admin/users',
+            name: 'AdminUsers',
+            component: () => import('../views/AdminUsers.vue')
+        },
+        {
             path: '/OAuthApps',
             name: 'OAuthApps',
             component: () => import('../views/OAuthApps.vue')

@@ -9,6 +9,7 @@ const API_URL = `/api/UserLoggedIn`
 const route = useRoute()
 const isLoggedIn = ref(false)
 const smartHomeAllowed = ref(false)
+const canManageUsers = ref(false)
 const loggingOut = ref(false)
 const webmailUrl = '/mailler'
 const { locale } = useI18n()
@@ -41,17 +42,23 @@ const logout = async () => {
     } finally {
         isLoggedIn.value = false
         smartHomeAllowed.value = false
+        canManageUsers.value = false
         window.location.assign('/')
     }
 }
 
 const fetchData = async () => {
+    isLoggedIn.value = false
+    smartHomeAllowed.value = false
+    canManageUsers.value = false
     try {
         const response = await fetch(API_URL)
         isLoggedIn.value = await response.json()
         if (isLoggedIn.value) {
             const access = await fetch('/api/smarthome/access', { cache: 'no-store', credentials: 'same-origin' })
             smartHomeAllowed.value = access.ok && (await access.json()).allowed === true
+            const adminAccess = await fetch('/passiapi/api/Admin/Users?page=0', { cache: 'no-store', credentials: 'same-origin' })
+            canManageUsers.value = adminAccess.ok
         }
     } catch (error) {
         console.error('Error fetching user data:', error)
@@ -170,6 +177,11 @@ onMounted(() => {
                             <li class="nav-item" v-if="isLoggedIn">
                                 <router-link to="/OAuthApps" class="nav-link">
                                     <i class="bi bi-key me-1"></i>{{ $t('navigation.oauthApps') }}
+                                </router-link>
+                            </li>
+                            <li class="nav-item" v-if="isLoggedIn && canManageUsers">
+                                <router-link to="/admin/users" class="nav-link">
+                                    <i class="bi bi-people me-1"></i>{{ $t('navigation.userManagement') }}
                                 </router-link>
                             </li>
                         </ul>

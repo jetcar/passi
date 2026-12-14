@@ -163,6 +163,28 @@ async fn in_transaction(
         let guid = input.user_guid.expect("validated");
         user_id = tx.query_one(r#"INSERT INTO "Users" ("EmailHash","Guid","DeviceId","ModifiedTime","CreationTime","ModifiedById") VALUES ($1,$2,$3,$4,$4,NULL) RETURNING "Id""#, &[&email, &guid, &device_id,&Utc::now()]).await?.try_get(0)?;
         tx.execute(r#"INSERT INTO "UserDevices" ("UserId","DeviceId","ModifiedTime","CreationTime","ModifiedById") VALUES ($1,$2,$3,$3,NULL)"#, &[&user_id, &device_id,&Utc::now()]).await?;
+        let has_service_access: bool = tx
+            .query_one(
+                r#"SELECT to_regclass('public."UserServiceAccess"') IS NOT NULL"#,
+                &[],
+            )
+            .await?
+            .try_get(0)?;
+        if has_service_access {
+            let access_time = Utc::now();
+            for (service, enabled) in [
+                ("passi", true),
+                ("mailer", false),
+                ("smarthome", false),
+                ("finance", false),
+            ] {
+                tx.execute(
+                    r#"INSERT INTO "UserServiceAccess" ("UserId","ServiceId","IsEnabled","ModifiedAt","ModifiedBy") VALUES ($1,$2,$3,$4,'system:signup')"#,
+                    &[&user_id, &service, &enabled, &access_time],
+                )
+                .await?;
+            }
+        }
     }
     tx.execute(r#"INSERT INTO "Invitations" ("UserId","Code","IsConfirmed","TryCount","Delete","ModifiedTime","CreationTime","ModifiedById") VALUES ($1,$2,FALSE,0,NULL,$3,$3,NULL)"#, &[&user_id, &code,&Utc::now()]).await?;
     Ok(code)

@@ -3,11 +3,11 @@ const en = {
     language: 'Language', loading: 'Loading', save: 'Save', cancel: 'Cancel', edit: 'Edit', delete: 'Delete',
     view: 'View', preview: 'Preview', done: 'Done', register: 'Register', download: 'Download',
     documentation: 'Documentation', report: 'Report', viewGithub: 'View on GitHub', watchDemo: 'Watch Demo',
-    googlePlay: 'Get it on Google Play', requestFailed: 'Request failed ({status})', networkError: 'Could not reach the service. Try again.', invalidResponse: 'The service returned an invalid response.',
+    googlePlay: 'Get it on Google Play', requestFailed: 'Request failed ({status})', networkError: 'Could not reach the service. Try again.', invalidResponse: 'The service returned an invalid response.', retry: 'Retry',
   },
   navigation: {
     toggle: 'Toggle navigation', home: 'Home', news: 'News', products: 'Products', allProducts: 'All Products',
-    smartHome: 'Smart Home', userInfo: 'User Info', oauthApps: 'My OAuth apps', about: 'About', webmail: 'Webmail', contact: 'Contact',
+    smartHome: 'Smart Home', userInfo: 'User Info', userManagement: 'User access', oauthApps: 'My OAuth apps', about: 'About', webmail: 'Webmail', contact: 'Contact',
     privacy: 'Privacy', login: 'Login', logout: 'Logout',
   },
   footer: {
@@ -99,6 +99,16 @@ const en = {
     },
   },
   userInfo: { title: 'User Info' },
+  userManagement: {
+    title: 'User access', description: 'Manage Passi accounts and access to each service.', search: 'Search', searchPlaceholder: 'Email or account ID',
+    account: 'Account', statusLabel: 'Status', device: 'Device', lastSession: 'Last session', registered: 'Registered', deviceRegistered: 'Registered device', noDevice: 'No device',
+    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Smart Home', finance: 'Finance' },
+    status: { active: 'Active', pending_confirmation: 'Pending confirmation', suspended: 'Suspended' },
+    suspend: 'Suspend', restore: 'Restore', pendingHint: 'Confirm the account before changing service access.',
+    toggleService: 'Allow {service} for {user}', forbidden: 'This page is available to Passi administrators only.',
+    loadError: 'Could not load users.', saveError: 'Could not save this change.', noUsers: 'No users found.', pagination: 'User pages',
+    previous: 'Previous', next: 'Next', page: 'Page {page}',
+  },
   oauth: {
     title: 'My OAuth apps', intro: 'Register your website or application to let users sign in with Passi.', discovery: 'OpenID Connect discovery:',
     loginRequired: 'Please log in to manage your applications.', credentialsFor: 'Credentials for “{name}”', clientId: 'Client ID', clientSecret: 'Client secret',
@@ -265,7 +275,7 @@ const ru = {
   },
   navigation: {
     toggle: 'Открыть или закрыть меню', home: 'Главная', news: 'Новости', products: 'Продукты', allProducts: 'Все продукты',
-    smartHome: 'Умный дом', userInfo: 'Данные пользователя', oauthApps: 'Мои приложения OAuth', about: 'Обо мне', webmail: 'Веб-почта', contact: 'Контакты',
+    smartHome: 'Умный дом', userInfo: 'Данные пользователя', userManagement: 'Доступ пользователей', oauthApps: 'Мои приложения OAuth', about: 'Обо мне', webmail: 'Веб-почта', contact: 'Контакты',
     privacy: 'Конфиденциальность', login: 'Войти', logout: 'Выйти',
   },
   footer: {
@@ -357,6 +367,16 @@ const ru = {
     },
   },
   userInfo: { title: 'Данные пользователя' },
+  userManagement: {
+    title: 'Доступ пользователей', description: 'Управление аккаунтами Passi и доступом к сервисам.', search: 'Поиск', searchPlaceholder: 'Эл. почта или ID аккаунта',
+    account: 'Аккаунт', statusLabel: 'Статус', device: 'Устройство', lastSession: 'Последняя сессия', registered: 'Регистрация', deviceRegistered: 'Устройство зарегистрировано', noDevice: 'Нет устройства',
+    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Умный дом', finance: 'Finance' },
+    status: { active: 'Активен', pending_confirmation: 'Ожидает подтверждения', suspended: 'Заблокирован' },
+    suspend: 'Заблокировать', restore: 'Восстановить', pendingHint: 'Подтвердите аккаунт перед изменением доступа.',
+    toggleService: 'Разрешить {service} для {user}', forbidden: 'Страница доступна только администраторам Passi.',
+    loadError: 'Не удалось загрузить пользователей.', saveError: 'Не удалось сохранить изменение.', noUsers: 'Пользователи не найдены.', pagination: 'Страницы пользователей',
+    previous: 'Назад', next: 'Далее', page: 'Страница {page}',
+  },
   oauth: {
     title: 'Мои приложения OAuth', intro: 'Зарегистрируйте сайт или приложение, чтобы пользователи входили через Passi.', discovery: 'Конфигурация OpenID Connect:',
     loginRequired: 'Войдите, чтобы управлять приложениями.', credentialsFor: 'Данные доступа для «{name}»', clientId: 'ID клиента', clientSecret: 'Секрет клиента',
@@ -771,5 +791,13 @@ const es = {
     },
   },
 }
+
+// Keep new admin-copy keys available in every catalog until each translation is added.
+for (const locale of [et, de, fr, es]) {
+  locale.common.retry ??= en.common.retry
+  locale.navigation.userManagement ??= en.navigation.userManagement
+  locale.userManagement ??= en.userManagement
+}
+ru.common.retry ??= 'Повторить'
 
 export const messages = { en, et, ru, de, fr, es }

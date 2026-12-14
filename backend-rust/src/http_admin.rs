@@ -2,7 +2,7 @@
 use crate::admin_cookie::{AdminCookieKeys, CookieTicket, KeyRing, RenewedCookie};
 use axum::{
     Router,
-    body::Body,
+    body::{Body, to_bytes},
     extract::{Request, State},
     http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
@@ -12,6 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, sync::Arc};
+use subtle::ConstantTimeEq;
 use tokio::sync::Mutex;
 
 pub struct AdminState {
@@ -227,9 +228,15 @@ pub fn with_admin(router: Router, state: AdminState) -> Router {
 }
 
 async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: Next) -> Response {
+    let correlation_id = crate::http::correlation_id(request.headers());
     let path = request.uri().path().trim_end_matches('/');
     let logout = path.eq_ignore_ascii_case("/passiapi/api/Admin/Logout");
-    if !logout && !path.eq_ignore_ascii_case("/passiapi/api/Admin/GetUsers") {
+    let users_legacy = path.eq_ignore_ascii_case("/passiapi/api/Admin/GetUsers");
+    let users_api = path.eq_ignore_ascii_case("/passiapi/api/Admin/Users")
+        || path
+            .to_ascii_lowercase()
+            .starts_with("/passiapi/api/admin/users/");
+    if !logout && !users_legacy && !users_api {
         return next.run(request).await;
     }
     // Authentication and sliding renewal precede endpoint selection and policy.
@@ -252,21 +259,25 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
         Ok(renewal) => renewal.flatten(),
         Err(message) => {
             let mut response = failure(message);
-            response.headers_mut().insert(
-                "X-Correlation-Id",
-                crate::http::correlation_id(request.headers()),
-            );
+            response
+                .headers_mut()
+                .insert("X-Correlation-Id", correlation_id);
             return response;
         }
     };
-    let mut response = if request.method() != Method::GET {
+    let allowed_method =
+        request.method() == Method::GET || (users_api && request.method() == Method::PUT);
+    let mut response = if !allowed_method {
         let mut response = StatusCode::METHOD_NOT_ALLOWED.into_response();
-        response
-            .headers_mut()
-            .insert(header::ALLOW, "GET".parse().unwrap());
+        response.headers_mut().insert(
+            header::ALLOW,
+            if users_api { "GET, PUT" } else { "GET" }.parse().unwrap(),
+        );
         response
     } else if logout {
         logout_response(request.headers())
+    } else if users_api {
+        manage_users(&state, request).await
     } else {
         users(
             &state,
@@ -287,11 +298,400 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
             Err(message) => failure(message),
         };
     }
-    let correlation = crate::http::correlation_id(request.headers());
     response
         .headers_mut()
-        .insert("X-Correlation-Id", correlation);
+        .insert("X-Correlation-Id", correlation_id);
     response
+}
+
+const SERVICE_IDS: [&str; 4] = ["passi", "mailer", "smarthome", "finance"];
+const ADMIN_USERS_PATH: &str = "/passiapi/api/Admin/Users";
+const CSRF_COOKIE: &str = "PassiAdminCsrf";
+
+async fn manage_users(state: &AdminState, request: Request) -> Response {
+    let method = request.method().clone();
+    let uri = request.uri().clone();
+    let headers = request.headers().clone();
+    let cookie_value = cookie_named(&headers, CSRF_COOKIE);
+    let cookie_value = cookie_value.and_then(|v| v.parse::<String>().ok());
+    let session_cookie = cookie(&headers);
+    let keys = match session_cookie.as_deref() {
+        Some(value) => state.keys_for_cookie(value).await,
+        None => None,
+    };
+    let ticket = keys.as_ref().and_then(|keys| {
+        session_cookie
+            .as_deref()
+            .and_then(|value| keys.authenticate(value, Utc::now()))
+    });
+    let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.is_authenticated()) else {
+        return unauthorized(&headers);
+    };
+    let Some(actor) = ticket.name_identifier() else {
+        return unauthorized(&headers);
+    };
+    match state
+        .database
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM \"Admins\" WHERE lower(\"Email\")=lower($1))",
+            &[&actor],
+        )
+        .await
+    {
+        Ok(row) if row.get::<_, bool>(0) => (),
+        Ok(_) => return unauthorized(&headers),
+        Err(_) => return failure("Admin database operation failed"),
+    }
+
+    let mut response =
+        if method == Method::GET && uri.path().trim_end_matches('/') == ADMIN_USERS_PATH {
+            list_managed_users(state, &headers, uri.query()).await
+        } else if method == Method::PUT {
+            if !is_same_origin(&headers) || !csrf_matches(&headers, cookie_value.as_deref()) {
+                crate::http_format::json(
+                    StatusCode::FORBIDDEN,
+                    json!({"error":"csrf_validation_failed"}),
+                    &headers,
+                )
+            } else {
+                update_user_access(state, request.into_body(), uri.path(), actor, &headers).await
+            }
+        } else {
+            crate::http_format::json(
+                StatusCode::NOT_FOUND,
+                json!({"error":"not_found"}),
+                &headers,
+            )
+        };
+    if method == Method::GET && response.status() == StatusCode::OK {
+        let token = cookie_value
+            .filter(|value| valid_csrf_token(value))
+            .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
+        response
+            .headers_mut()
+            .insert("X-Passi-Admin-CSRF", token.parse().unwrap());
+        let secure = forwarded_scheme(&headers).eq_ignore_ascii_case("https");
+        let attributes = if secure { "; Secure" } else { "" };
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            format!("{CSRF_COOKIE}={token}; Path={ADMIN_USERS_PATH}; SameSite=Strict{attributes}")
+                .parse()
+                .unwrap(),
+        );
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+}
+
+async fn list_managed_users(
+    state: &AdminState,
+    headers: &HeaderMap,
+    query: Option<&str>,
+) -> Response {
+    let params = url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+        .into_owned()
+        .collect::<std::collections::HashMap<_, _>>();
+    let page = match params.get("page").map(|v| v.parse::<i64>()) {
+        None => 0,
+        Some(Ok(page)) if (0..=100_000).contains(&page) => page,
+        Some(_) => {
+            return crate::http_format::json(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"invalid_page"}),
+                headers,
+            );
+        }
+    };
+    let search = params
+        .get("search")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    if search.is_some_and(|s| s.len() > 128) {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"search_too_long"}),
+            headers,
+        );
+    }
+    let search = search.map(|s| format!("%{s}%"));
+    let offset = page * 100;
+    let rows = match state
+        .database
+        .query(MANAGED_USERS_QUERY, &[&search, &offset])
+        .await
+    {
+        Ok(rows) => rows,
+        Err(_) => return failure("Admin database operation failed"),
+    };
+    let users = rows
+        .iter()
+        .map(|row| {
+            let text: String = row.get(0);
+            serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
+        })
+        .collect::<Vec<_>>();
+    crate::http_format::json(
+        StatusCode::OK,
+        json!({"items":users,"page":page,"pageSize":100}),
+        headers,
+    )
+}
+
+const MANAGED_USERS_QUERY: &str = r#"
+SELECT jsonb_build_object(
+  'id',u."Id", 'email',u."EmailHash", 'createdAt',u."CreationTime",
+  'pendingConfirmation',i."IsConfirmed" IS FALSE,
+  'status',CASE WHEN COALESCE(a."IsSuspended",false) THEN 'suspended'
+    WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END,
+  'services',jsonb_build_object(
+    'passi',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='passi'),true),
+    'mailer',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='mailer'),true),
+    'smarthome',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='smarthome'),true),
+    'finance',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='finance'),true)),
+  'deviceId',u."DeviceId", 'device',CASE WHEN d."Id" IS NULL THEN NULL ELSE jsonb_build_object('id',d."Id",'platform',d."Platform",'createdAt',d."CreationTime") END,
+  'lastSession',CASE WHEN s."Guid" IS NULL THEN NULL ELSE jsonb_build_object('createdAt',s."CreationTime",'expiresAt',s."ExpirationTime",'status',s."Status") END)::text
+FROM "Users" u
+LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
+LEFT JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Id" DESC LIMIT 1) i ON true
+LEFT JOIN "Devices" d ON d."Id"=u."DeviceId"
+LEFT JOIN LATERAL (SELECT "Guid","CreationTime","ExpirationTime","Status" FROM "Sessions" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Guid" DESC LIMIT 1) s ON true
+WHERE ($1::text IS NULL OR lower(u."EmailHash") LIKE lower($1) OR u."Id"::text LIKE $1)
+ORDER BY u."CreationTime" DESC LIMIT 100 OFFSET $2
+"#;
+
+async fn update_user_access(
+    state: &AdminState,
+    body: Body,
+    path: &str,
+    actor: &str,
+    headers: &HeaderMap,
+) -> Response {
+    let (user_id, target) = match parse_access_target(path) {
+        Ok(parsed) => parsed,
+        Err(status) => {
+            return crate::http_format::json(status, json!({"error":"not_found"}), headers);
+        }
+    };
+    let bytes = match to_bytes(body, 16_384).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return crate::http_format::json(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"invalid_body"}),
+                headers,
+            );
+        }
+    };
+    let value: Value = match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            return crate::http_format::json(
+                StatusCode::BAD_REQUEST,
+                json!({"error":"invalid_body"}),
+                headers,
+            );
+        }
+    };
+    let bool_key = match &target {
+        AccessTarget::Suspended => "suspended",
+        AccessTarget::Service(_) => "enabled",
+    };
+    let Some(enabled) = value.get(bool_key).and_then(Value::as_bool) else {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_body","field":bool_key}),
+            headers,
+        );
+    };
+    persist_access_change(state, user_id, target, enabled, actor, headers)
+        .await
+        .unwrap_or_else(|status| {
+            crate::http_format::json(
+                status,
+                json!({"error":"user_access_update_failed"}),
+                headers,
+            )
+        })
+}
+
+enum AccessTarget {
+    Suspended,
+    Service(String),
+}
+
+fn parse_access_target(path: &str) -> Result<(i64, AccessTarget), StatusCode> {
+    let segments = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
+    if !(segments.len() == 7 || segments.len() == 8) || !segments[4].eq_ignore_ascii_case("Users") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let user_id = segments[5]
+        .parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let target = match (segments[6].to_ascii_lowercase().as_str(), segments.get(7)) {
+        ("status", None) => AccessTarget::Suspended,
+        ("services", Some(service)) if SERVICE_IDS.contains(service) => {
+            AccessTarget::Service((*service).to_owned())
+        }
+        _ => return Err(StatusCode::NOT_FOUND),
+    };
+    Ok((user_id, target))
+}
+
+async fn persist_access_change(
+    state: &AdminState,
+    user_id: i64,
+    target: AccessTarget,
+    value: bool,
+    actor: &str,
+    headers: &HeaderMap,
+) -> Result<Response, StatusCode> {
+    let mut client = state.database.write().await;
+    let tx = client
+        .transaction()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if tx
+        .query_opt("SELECT 1 FROM \"Users\" WHERE \"Id\"=$1", &[&user_id])
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .is_none()
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let (change_type, service_id, previous) = match &target {
+        AccessTarget::Suspended => {
+            let row = tx
+                .query_opt(
+                    "SELECT \"IsSuspended\" FROM \"UserAccountAccess\" WHERE \"UserId\"=$1",
+                    &[&user_id],
+                )
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            (
+                "status",
+                None,
+                row.map(|r| r.get::<_, bool>(0)).unwrap_or(false),
+            )
+        }
+        AccessTarget::Service(service) => {
+            let row = tx
+                .query_opt(
+                    "SELECT \"IsEnabled\" FROM \"UserServiceAccess\" WHERE \"UserId\"=$1 AND \"ServiceId\"=$2",
+                    &[&user_id, service],
+                )
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            (
+                "service",
+                Some(service.clone()),
+                row.map(|r| r.get::<_, bool>(0)).unwrap_or(true),
+            )
+        }
+    };
+    if previous != value {
+        let now = Utc::now();
+        match &target {
+            AccessTarget::Suspended => {
+                tx.execute(
+                    "INSERT INTO \"UserAccountAccess\" (\"UserId\",\"IsSuspended\",\"ModifiedAt\",\"ModifiedBy\") VALUES ($1,$2,$3,$4) ON CONFLICT (\"UserId\") DO UPDATE SET \"IsSuspended\"=EXCLUDED.\"IsSuspended\",\"ModifiedAt\"=EXCLUDED.\"ModifiedAt\",\"ModifiedBy\"=EXCLUDED.\"ModifiedBy\"",
+                    &[&user_id, &value, &now, &actor],
+                )
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
+            AccessTarget::Service(service) => {
+                tx.execute(
+                    "INSERT INTO \"UserServiceAccess\" (\"UserId\",\"ServiceId\",\"IsEnabled\",\"ModifiedAt\",\"ModifiedBy\") VALUES ($1,$2,$3,$4,$5) ON CONFLICT (\"UserId\",\"ServiceId\") DO UPDATE SET \"IsEnabled\"=EXCLUDED.\"IsEnabled\",\"ModifiedAt\"=EXCLUDED.\"ModifiedAt\",\"ModifiedBy\"=EXCLUDED.\"ModifiedBy\"",
+                    &[&user_id, service, &value, &now, &actor],
+                )
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            }
+        }
+        let old_json = serde_json::to_string(&json!(previous))
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let new_json =
+            serde_json::to_string(&json!(value)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        tx.execute(
+            "INSERT INTO \"UserAccessAudit\" (\"UserId\",\"Actor\",\"ChangeType\",\"ServiceId\",\"PreviousValue\",\"NewValue\",\"CreatedAt\") VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
+            &[&user_id, &actor, &change_type, &service_id, &old_json, &new_json, &now],
+        )
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    }
+    tx.commit()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let result = match target {
+        AccessTarget::Suspended => json!({"userId":user_id,"suspended":value}),
+        AccessTarget::Service(service) => {
+            json!({"userId":user_id,"service":{"id":service,"enabled":value}})
+        }
+    };
+    Ok(crate::http_format::json(StatusCode::OK, result, headers))
+}
+
+fn is_same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = header_value(headers, "origin") else {
+        return false;
+    };
+    let Some(host) = header_value(headers, "host") else {
+        return false;
+    };
+    if header_value(headers, "sec-fetch-site")
+        .is_some_and(|site| !site.eq_ignore_ascii_case("same-origin"))
+    {
+        return false;
+    }
+    let scheme = forwarded_scheme(headers);
+    format!(
+        "{}://{}",
+        scheme.to_ascii_lowercase(),
+        host.to_ascii_lowercase()
+    )
+    .eq_ignore_ascii_case(origin.trim_end_matches('/'))
+}
+
+fn forwarded_scheme(headers: &HeaderMap) -> &str {
+    header_value(headers, "x-forwarded-proto")
+        .filter(|v| v.eq_ignore_ascii_case("http") || v.eq_ignore_ascii_case("https"))
+        .unwrap_or("https")
+}
+
+fn header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+}
+
+fn cookie_named<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|v| v.trim().split_once('='))
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim_matches('"'))
+}
+
+fn csrf_matches(headers: &HeaderMap, cookie: Option<&str>) -> bool {
+    let Some(cookie) = cookie.filter(|value| valid_csrf_token(value)) else {
+        return false;
+    };
+    header_value(headers, "x-passi-admin-csrf").is_some_and(|header| {
+        valid_csrf_token(header) && bool::from(cookie.as_bytes().ct_eq(header.as_bytes()))
+    })
+}
+
+fn valid_csrf_token(value: &str) -> bool {
+    value.len() == 32 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn logout_response(headers: &HeaderMap) -> Response {
@@ -616,16 +1016,20 @@ fn project_user(value: &Value) -> Value {
 
 const QUERY: &str = r#"
 SELECT jsonb_build_object('user',to_jsonb(u),'device',to_jsonb(d),
- 'certificate',(SELECT to_jsonb(c) FROM "Certificates" c WHERE c."UserId"=u."Id" ORDER BY c."CreationTime" DESC LIMIT 1),
- 'invitation',(SELECT to_jsonb(i) FROM "Invitations" i WHERE i."UserId"=u."Id" ORDER BY i."CreationTime" DESC LIMIT 1),
- 'session',(SELECT to_jsonb(s) FROM "Sessions" s WHERE s."UserId"=u."Id" ORDER BY s."CreationTime" DESC LIMIT 1))::text
+ 'certificate',(SELECT to_jsonb(c) FROM "Certificates" c WHERE c."UserId"=u."Id" ORDER BY c."CreationTime" DESC,c."Thumbprint" DESC LIMIT 1),
+ 'invitation',(SELECT to_jsonb(i) FROM "Invitations" i WHERE i."UserId"=u."Id" ORDER BY i."CreationTime" DESC,i."Id" DESC LIMIT 1),
+ 'session',(SELECT to_jsonb(s) FROM "Sessions" s WHERE s."UserId"=u."Id" ORDER BY s."CreationTime" DESC,s."Guid" DESC LIMIT 1))::text
 FROM (SELECT * FROM "Users" ORDER BY "CreationTime" DESC LIMIT 100 OFFSET $1) u
 LEFT JOIN "Devices" d ON d."Id"=u."DeviceId" ORDER BY u."CreationTime" DESC
 "#;
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, Mode, load_config, validate_config};
+    use super::{
+        AccessTarget, Config, Mode, csrf_matches, is_same_origin, load_config, parse_access_target,
+        validate_config,
+    };
+    use axum::http::{HeaderMap, HeaderValue};
 
     const RUN: &str = "0123456789abcdef0123456789abcdef";
 
@@ -647,6 +1051,65 @@ mod tests {
     #[test]
     fn contract_config_accepts_synthetic_database() {
         assert!(validate_config(&config(Some(RUN), &contract_url()), Mode::Contract).is_ok());
+    }
+
+    #[test]
+    fn managed_service_routes_accept_only_known_services_and_positive_ids() {
+        assert!(matches!(
+            parse_access_target("/passiapi/api/Admin/Users/42/services/mailer"),
+            Ok((42, AccessTarget::Service(service))) if service == "mailer"
+        ));
+        assert!(matches!(
+            parse_access_target("/passiapi/api/Admin/Users/42/status"),
+            Ok((42, AccessTarget::Suspended))
+        ));
+        for path in [
+            "/passiapi/api/Admin/Users/0/status",
+            "/passiapi/api/Admin/Users/-1/status",
+            "/passiapi/api/Admin/Users/42/services/unknown",
+            "/passiapi/api/Admin/Users/42/services/Mailer",
+            "/passiapi/api/Admin/Users/42/services/mailer/extra",
+            "/passiapi/api/Admin/Users/42/role",
+        ] {
+            assert!(parse_access_target(path).is_err(), "accepted {path}");
+        }
+    }
+
+    #[test]
+    fn admin_mutations_require_same_origin_and_matching_csrf_cookie_header() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("passi.example.test"));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://passi.example.test"),
+        );
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        headers.insert(
+            "cookie",
+            HeaderValue::from_static("PassiAdminCsrf=0123456789abcdef0123456789abcdef"),
+        );
+        headers.insert(
+            "x-passi-admin-csrf",
+            HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
+        );
+        assert!(is_same_origin(&headers));
+        assert!(csrf_matches(&headers, Some(token)));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://attacker.example.test"),
+        );
+        assert!(!is_same_origin(&headers));
+        headers.insert(
+            "origin",
+            HeaderValue::from_static("https://passi.example.test"),
+        );
+        headers.insert(
+            "x-passi-admin-csrf",
+            HeaderValue::from_static("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+        );
+        assert!(!csrf_matches(&headers, Some(token)));
+        assert!(!csrf_matches(&headers, None));
     }
 
     #[test]

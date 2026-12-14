@@ -23,6 +23,7 @@ use subtle::ConstantTimeEq;
 pub struct TokenExchange {
     redis: RedisStore,
     database: Option<crate::pg_pool::ReconnectingClient>,
+    user_access: Option<crate::user_access::UserAccessPolicy>,
     key: RsaPrivateKey,
     kid: String,
     issuer: String,
@@ -198,6 +199,8 @@ impl TokenExchange {
         } else {
             None
         };
+        let user_access =
+            crate::user_access::UserAccessPolicy::from_environment(Some(&run), false).await?;
         let redis = RedisStore::connect(&format!(
             "redis://:{}@127.0.0.1:{}/0",
             url.username(),
@@ -208,6 +211,7 @@ impl TokenExchange {
         Ok(Some(Self {
             redis,
             database,
+            user_access,
             key,
             kid,
             issuer: issuer.into(),
@@ -261,12 +265,15 @@ impl TokenExchange {
         } else {
             None
         };
+        let user_access =
+            crate::user_access::UserAccessPolicy::from_environment(None, true).await?;
         let redis = RedisStore::connect(&endpoint)
             .await
             .map_err(|_| "Token Redis connection failed")?;
         Ok(Some(Self {
             redis,
             database,
+            user_access,
             key,
             kid,
             issuer: issuer.into(),
@@ -344,7 +351,8 @@ impl TokenExchange {
                 Some(description),
             )
         };
-        let (subject, scopes, claims, nonce) = if grant.trim() == "authorization_code" {
+        let requested_resource = field(&form, "resource");
+        let (subject, scopes, claims, nonce, resource) = if grant.trim() == "authorization_code" {
             let code = field(&form, "code").unwrap_or_default();
             let record = match self
                 .redis
@@ -357,6 +365,12 @@ impl TokenExchange {
             };
             if expired(&record.expires_at) {
                 return invalid("Invalid or expired authorization code");
+            }
+            if !crate::user_access::resource_matches(
+                record.resource.as_deref(),
+                requested_resource.as_deref(),
+            ) {
+                return error(headers, StatusCode::BAD_REQUEST, "invalid_target", None);
             }
             let pkce = record
                 .code_challenge
@@ -406,7 +420,13 @@ impl TokenExchange {
                     return invalid("Invalid code verifier");
                 }
             }
-            (record.subject, record.scopes, record.claims, record.nonce)
+            (
+                record.subject,
+                record.scopes,
+                record.claims,
+                record.nonce,
+                record.resource,
+            )
         } else {
             let public = client
                 .get("IsPublicClient")
@@ -437,13 +457,51 @@ impl TokenExchange {
             if record.client_id != id {
                 return invalid("Client ID mismatch");
             }
-            (record.subject, record.scopes, record.claims, None)
+            if !crate::user_access::resource_matches(
+                record.resource.as_deref(),
+                requested_resource.as_deref(),
+            ) {
+                return error(headers, StatusCode::BAD_REQUEST, "invalid_target", None);
+            }
+            (
+                record.subject,
+                record.scopes,
+                record.claims,
+                None,
+                record.resource,
+            )
         };
         let (Some(subject), Some(id)) = (subject, id) else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
-        let access = self.jwt(&subject, &id, &scopes, &claims, nonce.as_deref(), false);
-        let identity = self.jwt(&subject, &id, &scopes, &claims, nonce.as_deref(), true);
+        if crate::user_access::service_id(resource.as_deref()).is_none() {
+            return error(headers, StatusCode::BAD_REQUEST, "invalid_target", None);
+        }
+        if let Some(policy) = &self.user_access {
+            match policy.allows(&subject, resource.as_deref()).await {
+                Ok(true) => {}
+                Ok(false) => return invalid("Service access denied"),
+                Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+            }
+        }
+        let access = self.jwt(JwtInput {
+            subject: &subject,
+            id: &id,
+            scopes: &scopes,
+            claims: &claims,
+            nonce: nonce.as_deref(),
+            identity: false,
+            resource: resource.as_deref(),
+        });
+        let identity = self.jwt(JwtInput {
+            subject: &subject,
+            id: &id,
+            scopes: &scopes,
+            claims: &claims,
+            nonce: nonce.as_deref(),
+            identity: true,
+            resource: None,
+        });
         let (Ok(access), Ok(identity)) = (access, identity) else {
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         };
@@ -451,6 +509,7 @@ impl TokenExchange {
         let record = RefreshToken {
             token: Some(token.clone()),
             client_id: Some(id),
+            resource,
             subject: Some(subject),
             scopes,
             expires_at: expiry(),
@@ -526,23 +585,16 @@ impl TokenExchange {
         )
     }
 
-    fn jwt(
-        &self,
-        subject: &str,
-        id: &str,
-        scopes: &[String],
-        claims: &IndexMap<String, Option<String>>,
-        nonce: Option<&str>,
-        identity: bool,
-    ) -> Result<String, ()> {
+    fn jwt(&self, input: JwtInput<'_>) -> Result<String, ()> {
         let now = Utc::now().timestamp();
         let payload = token_payload(
-            subject,
-            id,
-            scopes,
-            claims,
-            nonce,
-            identity,
+            input.subject,
+            input.id,
+            input.scopes,
+            input.claims,
+            input.nonce,
+            input.identity,
+            input.resource,
             &self.issuer,
             now,
         )?;
@@ -563,6 +615,16 @@ impl TokenExchange {
         Ok(format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature)))
     }
 }
+
+struct JwtInput<'a> {
+    subject: &'a str,
+    id: &'a str,
+    scopes: &'a [String],
+    claims: &'a IndexMap<String, Option<String>>,
+    nonce: Option<&'a str>,
+    identity: bool,
+    resource: Option<&'a str>,
+}
 #[allow(clippy::too_many_arguments)]
 fn token_payload(
     subject: &str,
@@ -571,6 +633,7 @@ fn token_payload(
     claims: &IndexMap<String, Option<String>>,
     nonce: Option<&str>,
     identity: bool,
+    resource: Option<&str>,
     issuer: &str,
     now: i64,
 ) -> Result<Value, ()> {
@@ -615,7 +678,15 @@ fn token_payload(
     payload["exp"] = json!(now + 3600);
     payload["nbf"] = json!(now);
     payload["iat"] = json!(now);
-    append_claim(&mut payload, "aud", json!(client));
+    append_claim(
+        &mut payload,
+        "aud",
+        json!(if identity {
+            client
+        } else {
+            resource.unwrap_or(client)
+        }),
+    );
     Ok(payload)
 }
 fn append_claim(payload: &mut Value, name: &str, value: Value) {
@@ -713,6 +784,7 @@ mod claim_collision_tests {
             &claims,
             None,
             true,
+            None,
             "issuer",
             100,
         )
@@ -731,14 +803,41 @@ mod claim_collision_tests {
             &claims,
             None,
             false,
+            None,
             "issuer",
             100,
         )
         .unwrap();
         assert_eq!(access["email"], json!(["alias", "literal"]));
         assert_eq!(access["aud"], json!(["custom-audience", "client"]));
-        let unscoped =
-            token_payload("subject", "client", &[], &claims, None, true, "issuer", 100).unwrap();
+        let finance_access = token_payload(
+            "subject",
+            "client",
+            &[],
+            &claims,
+            None,
+            false,
+            Some(crate::user_access::FINANCE_RESOURCE),
+            "issuer",
+            100,
+        )
+        .unwrap();
+        assert_eq!(
+            finance_access["aud"],
+            json!(["custom-audience", crate::user_access::FINANCE_RESOURCE])
+        );
+        let unscoped = token_payload(
+            "subject",
+            "client",
+            &[],
+            &claims,
+            None,
+            true,
+            None,
+            "issuer",
+            100,
+        )
+        .unwrap();
         assert_eq!(unscoped["email"], json!("alias"));
     }
 }

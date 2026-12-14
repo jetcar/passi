@@ -567,6 +567,34 @@ impl SmartHomeState {
             return Ok(None);
         }
         let owner: Uuid = rows[0].get(0);
+        let has_access_tables: bool = tx
+            .query_one(
+                r#"SELECT to_regclass('public."UserAccountAccess"') IS NOT NULL
+                   AND to_regclass('public."UserServiceAccess"') IS NOT NULL"#,
+                &[],
+            )
+            .await?
+            .get(0);
+        if has_access_tables {
+            let entitled: bool = tx
+                .query_one(
+                    r#"SELECT NOT COALESCE(a."IsSuspended",false)
+                     AND COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g
+                         JOIN "Users" service_user ON service_user."Id"=g."UserId"
+                        WHERE service_user."Guid"=u."Guid" AND g."ServiceId"='passi'),true)
+                     AND COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g
+                         JOIN "Users" service_user ON service_user."Id"=g."UserId"
+                        WHERE service_user."Guid"=u."Guid" AND g."ServiceId"='smarthome'),true)
+                   FROM "Users" u LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
+                  WHERE u."Guid"=$1"#,
+                    &[&owner],
+                )
+                .await?
+                .get(0);
+            if !entitled {
+                return Ok(None);
+            }
+        }
         let pin = tx
             .query_opt(
                 "SELECT \"OwnerId\" FROM \"SmartHomeOwners\" WHERE \"Id\"=1",

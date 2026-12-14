@@ -115,6 +115,7 @@ enum Security {
 
 pub(crate) struct Transport {
     host: String,
+    tls_server_name: Option<String>,
     port: u16,
     security: Security,
     username: Option<String>,
@@ -128,6 +129,7 @@ impl Transport {
     pub(super) fn contract(port: u16) -> Self {
         Self {
             host: "127.0.0.1".into(),
+            tls_server_name: None,
             port,
             security: Security::None,
             username: None,
@@ -213,8 +215,21 @@ impl Transport {
                 Some(std::fs::read(path).map_err(|_| "Cannot read Mail SMTP CA")?)
             }
         };
+        let tls_server_name = smtp
+            .get("tlsServerName")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        if tls_server_name
+            .as_deref()
+            .is_some_and(|v| v.chars().any(|c| c.is_control() || c.is_whitespace()))
+        {
+            return Err("Invalid Mail SMTP TLS server name");
+        }
         Ok(Some(Self {
             host: host.to_owned(),
+            tls_server_name,
             port,
             security,
             username,
@@ -248,9 +263,10 @@ impl Transport {
     }
 
     async fn connect_tls(&self, tcp: TcpStream) -> Result<TlsStream<TcpStream>, ()> {
-        let server = match ServerName::try_from(self.host.clone()) {
+        let sni_host = self.tls_server_name.as_deref().unwrap_or(&self.host);
+        let server = match ServerName::try_from(sni_host.to_owned()) {
             Ok(name) => name,
-            Err(_) => ServerName::IpAddress(self.host.parse::<IpAddr>().map_err(|_| ())?.into()),
+            Err(_) => ServerName::IpAddress(sni_host.parse::<IpAddr>().map_err(|_| ())?.into()),
         };
         self.tls_connector()?
             .connect(server, tcp)

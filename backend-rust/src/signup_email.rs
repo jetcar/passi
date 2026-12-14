@@ -38,6 +38,7 @@ impl SmtpSignupSender {
         let password = get("PASSI_SMTP_PASSWORD");
         let helo = get("PASSI_SMTP_HELO");
         let ca_path = get("PASSI_SMTP_CA_DER_PATH");
+        let tls_server_name = get("PASSI_SMTP_TLS_SERVER_NAME");
         let from_raw = get("PASSI_EMAIL_FROM");
 
         let Some(host) = host.filter(|value| !value.is_empty()) else {
@@ -112,6 +113,9 @@ impl SmtpSignupSender {
         }
         if let Some(ca_path) = ca_path {
             smtp.insert("tlsCaDerPath".into(), Value::String(ca_path));
+        }
+        if let Some(tls_server_name) = tls_server_name {
+            smtp.insert("tlsServerName".into(), Value::String(tls_server_name));
         }
 
         let transport = Transport::from_config(&Value::Object(Map::from_iter([(

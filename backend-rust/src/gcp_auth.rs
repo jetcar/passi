@@ -37,6 +37,7 @@ struct CachedToken {
 pub(crate) struct GcpServiceAccountAuth {
     client: reqwest::Client,
     token_uri: String,
+    token_audience: String,
     project_id: String,
     client_email: String,
     scope: String,
@@ -55,6 +56,10 @@ fn loopback(host: Option<&str>) -> bool {
     })
 }
 
+fn internal_egress(host: Option<&str>) -> bool {
+    host.is_some_and(|host| host.eq_ignore_ascii_case("passi-egress"))
+}
+
 pub(crate) fn validate_endpoint(
     value: &str,
     production: bool,
@@ -66,13 +71,14 @@ pub(crate) fn validate_endpoint(
         _ => "Invalid Cloud Trace endpoint",
     })?;
     let loopback_http = !production && url.scheme() == "http" && loopback(url.host_str());
-    if !(url.scheme() == "https" || loopback_http)
+    let egress_http = url.scheme() == "http" && internal_egress(url.host_str());
+    if !(url.scheme() == "https" || loopback_http || egress_http)
         || url.host_str().is_none_or(str::is_empty)
         || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
-        || !(allow_path || matches!(url.path(), "" | "/"))
+        || !(allow_path || egress_http || matches!(url.path(), "" | "/"))
     {
         return Err(match label {
             "Firebase" => "Firebase endpoints require HTTPS outside loopback tests",
@@ -122,7 +128,7 @@ impl GcpServiceAccountAuth {
                 "Firebase" => "Firebase project ID is required",
                 _ => "Cloud Trace project ID is required",
             })?;
-        let token_uri = validate_endpoint(
+        let token_audience = validate_endpoint(
             &account
                 .token_uri
                 .unwrap_or_else(|| "https://oauth2.googleapis.com/token".into()),
@@ -130,6 +136,10 @@ impl GcpServiceAccountAuth {
             true,
             label,
         )?;
+        let token_uri = match setting("PASSI_GOOGLE_OAUTH_TOKEN_URL") {
+            Some(override_url) => validate_endpoint(&override_url, production, true, label)?,
+            None => token_audience.clone(),
+        };
         if account.client_email.trim().is_empty() {
             return Err(match label {
                 "Firebase" => "Firebase client email is required",
@@ -137,8 +147,9 @@ impl GcpServiceAccountAuth {
             });
         }
         let key = parse_key(&account.private_key, label)?;
-        Ok(Self::from_parts(
+        Ok(Self::from_parts_with_audience(
             token_uri,
+            token_audience,
             project_id,
             account.client_email,
             scope.to_owned(),
@@ -147,8 +158,30 @@ impl GcpServiceAccountAuth {
         ))
     }
 
+    #[cfg(test)]
     pub(crate) fn from_parts(
         token_uri: String,
+        project_id: String,
+        client_email: String,
+        scope: String,
+        key: RsaPrivateKey,
+        label: &'static str,
+    ) -> Self {
+        let token_audience = token_uri.clone();
+        Self::from_parts_with_audience(
+            token_uri,
+            token_audience,
+            project_id,
+            client_email,
+            scope,
+            key,
+            label,
+        )
+    }
+
+    fn from_parts_with_audience(
+        token_uri: String,
+        token_audience: String,
         project_id: String,
         client_email: String,
         scope: String,
@@ -164,6 +197,7 @@ impl GcpServiceAccountAuth {
         Self {
             client,
             token_uri,
+            token_audience,
             project_id,
             client_email,
             scope,
@@ -194,7 +228,7 @@ impl GcpServiceAccountAuth {
         let claims = json!({
             "iss": self.client_email,
             "scope": self.scope,
-            "aud": self.token_uri,
+            "aud": self.token_audience,
             "iat": now,
             "exp": now + 3600,
         });

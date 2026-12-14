@@ -692,11 +692,17 @@ async fn persist_access_change(
         let new_json =
             serde_json::to_string(&json!(value)).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         tx.execute(
-            "INSERT INTO \"UserAccessAudit\" (\"UserId\",\"Actor\",\"ChangeType\",\"ServiceId\",\"PreviousValue\",\"NewValue\",\"CreatedAt\") VALUES ($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
+            "INSERT INTO \"UserAccessAudit\" (\"UserId\",\"Actor\",\"ChangeType\",\"ServiceId\",\"PreviousValue\",\"NewValue\",\"CreatedAt\") VALUES ($1,$2,$3,$4,$5::text::jsonb,$6::text::jsonb,$7)",
             &[&user_id, &actor, &change_type, &service_id, &old_json, &new_json, &now],
         )
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        .map_err(|err| {
+            crate::observability::event(
+                "admin_access_audit_error",
+                json!({"error": err.to_string()}),
+            );
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
     }
     tx.commit()
         .await

@@ -307,6 +307,30 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
 const SERVICE_IDS: [&str; 4] = ["passi", "mailer", "smarthome", "finance"];
 const ADMIN_USERS_PATH: &str = "/passiapi/api/Admin/Users";
 const CSRF_COOKIE: &str = "PassiAdminCsrf";
+const WEB_AUTH_PURPOSES: [&str; 4] = [
+    "WebApp",
+    "Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationMiddleware",
+    "Cookies",
+    "v2",
+];
+
+fn admin_actor(ticket: &CookieTicket) -> Option<&str> {
+    ticket.name_identifier().or_else(|| {
+        ticket
+            .identities
+            .first()?
+            .claims
+            .iter()
+            .find(|(kind, value)| {
+                !value.trim().is_empty()
+                    && (kind.eq_ignore_ascii_case(
+                        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
+                    ) || kind.eq_ignore_ascii_case("email")
+                        || kind.eq_ignore_ascii_case("sub"))
+            })
+            .map(|(_, value)| value.as_str())
+    })
+}
 
 async fn manage_users(state: &AdminState, request: Request) -> Response {
     let method = request.method().clone();
@@ -319,15 +343,17 @@ async fn manage_users(state: &AdminState, request: Request) -> Response {
         Some(value) => state.keys_for_cookie(value).await,
         None => None,
     };
+    let now = Utc::now();
     let ticket = keys.as_ref().and_then(|keys| {
-        session_cookie
-            .as_deref()
-            .and_then(|value| keys.authenticate(value, Utc::now()))
+        session_cookie.as_deref().and_then(|value| {
+            keys.authenticate(value, now)
+                .or_else(|| keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now))
+        })
     });
     let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.is_authenticated()) else {
         return unauthorized(&headers);
     };
-    let Some(actor) = ticket.name_identifier() else {
+    let Some(actor) = admin_actor(ticket) else {
         return unauthorized(&headers);
     };
     match state

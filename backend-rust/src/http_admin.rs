@@ -521,8 +521,8 @@ SELECT jsonb_build_object(
     WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END,
   'services',jsonb_build_object(
     'passi',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='passi'),true),
-    'mailer',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='mailer'),true),
-    'smarthome',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='smarthome'),true),
+    'mailer',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='mailer'),false),
+    'smarthome',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='smarthome'),false),
     'finance',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='finance'),true)),
   'deviceId',u."DeviceId", 'device',CASE WHEN d."Id" IS NULL THEN NULL ELSE jsonb_build_object('id',d."Id",'platform',d."Platform",'createdAt',d."CreationTime") END,
   'lastSession',CASE WHEN s."Guid" IS NULL THEN NULL ELSE jsonb_build_object('createdAt',s."CreationTime",'expiresAt',s."ExpirationTime",'status',s."Status") END)::text
@@ -662,7 +662,8 @@ async fn persist_access_change(
             (
                 "service",
                 Some(service.clone()),
-                row.map(|r| r.get::<_, bool>(0)).unwrap_or(true),
+                row.map(|r| r.get::<_, bool>(0))
+                    .unwrap_or_else(|| crate::user_access::default_service_enabled(service)),
             )
         }
     };

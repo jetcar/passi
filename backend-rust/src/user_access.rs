@@ -80,8 +80,9 @@ impl UserAccessPolicy {
         Ok(Self { database })
     }
 
-    /// Missing service rows preserve existing users' access; missing accounts,
-    /// ambiguous identity matches, unknown resources, or DB errors fail closed.
+    /// Missing service rows default to enabled for `passi` and `finance`, and
+    /// disabled for `mailer` and `smarthome`; missing accounts, ambiguous
+    /// identity matches, unknown resources, or DB errors fail closed.
     pub async fn allows(
         &self,
         subject: &str,
@@ -90,6 +91,7 @@ impl UserAccessPolicy {
         let Some(service) = service_id(resource) else {
             return Ok(false);
         };
+        let default_enabled = default_service_enabled(service);
         let row = self
             .database
             .query_one(
@@ -97,18 +99,22 @@ impl UserAccessPolicy {
                     NOT COALESCE(a."IsSuspended", false)
                     AND COALESCE((SELECT i."IsConfirmed" FROM "Invitations" i
                         WHERE i."UserId"=u."Id" ORDER BY i."CreationTime" DESC, i."Id" DESC LIMIT 1), true)
-                    AND COALESCE(g."IsEnabled", true)
+                    AND COALESCE(g."IsEnabled", $3)
                 ), false)
                 FROM "Users" u
                 LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
                 LEFT JOIN "UserServiceAccess" g ON g."UserId"=u."Id" AND g."ServiceId"=$2
                 WHERE lower(u."EmailHash")=lower($1)"#,
-                &[&subject, &service],
+                &[&subject, &service, &default_enabled],
             )
             .await
             .map_err(|_| UserAccessError)?;
         Ok(row.get(0))
     }
+}
+
+pub fn default_service_enabled(service: &str) -> bool {
+    !matches!(service, "mailer" | "smarthome")
 }
 
 fn validate_contract_connection(connection: &str, run: &str) -> Result<(), &'static str> {
@@ -170,6 +176,14 @@ mod tests {
         assert_eq!(service_id(Some(MAILER_RESOURCE)), Some("mailer"));
         assert_eq!(service_id(Some("https://other.invalid")), None);
         assert_eq!(service_id(Some("https://mail.passi.cloud/")), None);
+    }
+
+    #[test]
+    fn default_service_access_disables_mailer_and_smarthome() {
+        assert!(super::default_service_enabled("passi"));
+        assert!(super::default_service_enabled("finance"));
+        assert!(!super::default_service_enabled("mailer"));
+        assert!(!super::default_service_enabled("smarthome"));
     }
 
     #[test]
@@ -283,6 +297,12 @@ mod tests {
         assert!(
             policy
                 .allows("legacy@example.test", Some(FINANCE_RESOURCE))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !policy
+                .allows("legacy@example.test", Some(MAILER_RESOURCE))
                 .await
                 .unwrap()
         );

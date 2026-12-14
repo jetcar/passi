@@ -584,7 +584,7 @@ impl SmartHomeState {
                         WHERE service_user."Guid"=u."Guid" AND g."ServiceId"='passi'),true)
                      AND COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g
                          JOIN "Users" service_user ON service_user."Id"=g."UserId"
-                        WHERE service_user."Guid"=u."Guid" AND g."ServiceId"='smarthome'),true)
+                        WHERE service_user."Guid"=u."Guid" AND g."ServiceId"='smarthome'),false)
                    FROM "Users" u LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
                   WHERE u."Guid"=$1"#,
                     &[&owner],

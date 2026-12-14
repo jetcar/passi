@@ -57,6 +57,7 @@ pub mod signup_email;
 mod smart_home_bff;
 mod smarthome_schedules;
 pub mod transport_tls;
+pub mod user_access;
 mod web_login;
 
 #[cfg(test)]

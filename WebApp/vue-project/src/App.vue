@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { RouterLink, RouterView, useRoute } from 'vue-router'
-import { computed, ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { localeOptions, setLocale } from './i18n'
 
 const API_URL = `/api/UserLoggedIn`
 
 const route = useRoute()
+const navbarRef = ref<HTMLElement | null>(null)
+const navbarTogglerRef = ref<HTMLButtonElement | null>(null)
+const navbarCollapseRef = ref<HTMLElement | null>(null)
 const isLoggedIn = ref(false)
 const smartHomeAllowed = ref(false)
 const canManageUsers = ref(false)
@@ -20,6 +23,37 @@ const selectedLocale = computed({
 const loginUrl = computed(() => {
     const returnUrl = route.fullPath || '/'
     return `/login?returnUrl=${encodeURIComponent(returnUrl)}`
+})
+
+const closeMobileMenu = () => {
+    const collapseEl = navbarCollapseRef.value
+    const togglerEl = navbarTogglerRef.value
+    if (!collapseEl || !togglerEl) return
+    if (window.getComputedStyle(togglerEl).display === 'none') return
+    if (collapseEl.classList.contains('show') && !collapseEl.classList.contains('collapsing')) {
+        togglerEl.click()
+    }
+}
+
+const onNavMenuClick = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null
+    if (!target) return
+    if (target.closest('[data-bs-toggle]')) return
+    if (target.closest('a, button')) {
+        closeMobileMenu()
+    }
+}
+
+const onDocumentClick = (event: MouseEvent) => {
+    const target = event.target as Node | null
+    if (!target || !navbarRef.value) return
+    if (!navbarRef.value.contains(target)) {
+        closeMobileMenu()
+    }
+}
+
+watch(() => route.fullPath, () => {
+    closeMobileMenu()
 })
 
 const logout = async () => {
@@ -67,26 +101,31 @@ const fetchData = async () => {
 
 onMounted(() => {
     fetchData()
+    document.addEventListener('click', onDocumentClick)
+})
+
+onUnmounted(() => {
+    document.removeEventListener('click', onDocumentClick)
 })
 </script>
 
 <template>
     <div id="app">
         <header class="main-header">
-            <nav class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
+            <nav ref="navbarRef" class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
                 <div class="container">
-                    <router-link to="/" class="navbar-brand d-flex align-items-center">
+                    <router-link to="/" class="navbar-brand d-flex align-items-center" @click="closeMobileMenu">
                         <i class="bi bi-fingerprint me-2"></i>
                         <span class="fw-bold">Passi</span>
                     </router-link>
                     
-                    <button class="navbar-toggler" type="button" data-bs-toggle="collapse" 
+                    <button ref="navbarTogglerRef" class="navbar-toggler" type="button" data-bs-toggle="collapse" 
                             data-bs-target="#navbarNav" aria-controls="navbarNav" 
                             aria-expanded="false" :aria-label="$t('navigation.toggle')">
                         <span class="navbar-toggler-icon"></span>
                     </button>
                     
-                    <div class="collapse navbar-collapse" id="navbarNav">
+                    <div ref="navbarCollapseRef" class="collapse navbar-collapse" id="navbarNav" @click="onNavMenuClick">
                         <ul class="navbar-nav me-auto">
                             <li class="nav-item">
                                 <router-link to="/" class="nav-link" active-class="active">
@@ -215,7 +254,7 @@ onMounted(() => {
                             <li class="nav-item d-flex align-items-center px-2">
                                 <label class="visually-hidden" for="locale-selector">{{ $t('common.language') }}</label>
                                 <select id="locale-selector" v-model="selectedLocale" class="form-select form-select-sm locale-selector"
-                                        :aria-label="$t('accessibility.languageSelector')">
+                                        :aria-label="$t('accessibility.languageSelector')" @change="closeMobileMenu">
                                     <option v-for="option in localeOptions" :key="option.code" :value="option.code">
                                         {{ option.label }}
                                     </option>

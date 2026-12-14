@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "records": [
+    {
+      "name": "pending-null-fields",
+      "key": "Models.SessionTempRecord.55555555-5555-4555-8555-555555555550",
+      "payload": {
+        "Guid": "55555555-5555-4555-8555-555555555550",
+        "UserId": 101,
+        "ClientId": null,
+        "RandomString": null,
+        "Status": null,
+        "PublicCertThumbprint": null,
+        "CheckColor": null,
+        "CheckNumber": null,
+        "ReturnUrl": null,
+        "ExpirationTime": "2030-01-02T03:04:05Z",
+        "ErrorMessage": null,
+        "Email": null,
+        "UserGuid": "99999999-9999-4999-8999-999999999999"
+      },
+      "stored": "\"{\\\"Guid\\\":\\\"55555555-5555-4555-8555-555555555550\\\",\\\"UserId\\\":101,\\\"ClientId\\\":null,\\\"RandomString\\\":null,\\\"Status\\\":null,\\\"PublicCertThumbprint\\\":null,\\\"CheckColor\\\":null,\\\"CheckNumber\\\":null,\\\"ReturnUrl\\\":null,\\\"ExpirationTime\\\":\\\"2030-01-02T03:04:05Z\\\",\\\"ErrorMessage\\\":null,\\\"Email\\\":null,\\\"UserGuid\\\":\\\"99999999-9999-4999-8999-999999999999\\\"}\""
+    },
+    {
+      "name": "canceled",
+      "key": "Models.SessionTempRecord.55555555-5555-4555-8555-555555555551",
+      "payload": {
+        "Guid": "55555555-5555-4555-8555-555555555551",
+        "UserId": 101,
+        "ClientId": "synthetic-client",
+        "RandomString": "synthetic-\"random\"\nÕun",
+        "Status": 1,
+        "PublicCertThumbprint": "synthetic-thumbprint",
+        "CheckColor": "blue",
+        "CheckNumber": 0,
+        "ReturnUrl": "https://client.example/callback?x=1&y=2",
+        "ExpirationTime": "2030-01-02T03:04:05.12Z",
+        "ErrorMessage": null,
+        "Email": "synthetic-email-hash",
+        "UserGuid": "99999999-9999-4999-8999-999999999999"
+      },
+      "stored": "\"{\\\"Guid\\\":\\\"55555555-5555-4555-8555-555555555551\\\",\\\"UserId\\\":101,\\\"ClientId\\\":\\\"synthetic-client\\\",\\\"RandomString\\\":\\\"synthetic-\\\\\\\"random\\\\\\\"\\\\nÕun\\\",\\\"Status\\\":1,\\\"PublicCertThumbprint\\\":\\\"synthetic-thumbprint\\\",\\\"CheckColor\\\":\\\"blue\\\",\\\"CheckNumber\\\":0,\\\"ReturnUrl\\\":\\\"https://client.example/callback?x=1&y=2\\\",\\\"ExpirationTime\\\":\\\"2030-01-02T03:04:05.12Z\\\",\\\"ErrorMessage\\\":null,\\\"Email\\\":\\\"synthetic-email-hash\\\",\\\"UserGuid\\\":\\\"99999999-9999-4999-8999-999999999999\\\"}\""
+    },
+    {
+      "name": "confirmed",
+      "key": "Models.SessionTempRecord.55555555-5555-4555-8555-555555555552",
+      "payload": {
+        "Guid": "55555555-5555-4555-8555-555555555552",
+        "UserId": 101,
+        "ClientId": "synthetic-client",
+        "RandomString": "synthetic-\"random\"\nÕun",
+        "Status": 2,
+        "PublicCertThumbprint": "synthetic-thumbprint",
+        "CheckColor": "blue",
+        "CheckNumber": 42,
+        "ReturnUrl": "https://client.example/callback?x=1&y=2",
+        "ExpirationTime": "2030-01-02T03:04:05.123456Z",
+        "ErrorMessage": null,
+        "Email": "synthetic-email-hash",
+        "UserGuid": "99999999-9999-4999-8999-999999999999"
+      },
+      "stored": "\"{\\\"Guid\\\":\\\"55555555-5555-4555-8555-555555555552\\\",\\\"UserId\\\":101,\\\"ClientId\\\":\\\"synthetic-client\\\",\\\"RandomString\\\":\\\"synthetic-\\\\\\\"random\\\\\\\"\\\\nÕun\\\",\\\"Status\\\":2,\\\"PublicCertThumbprint\\\":\\\"synthetic-thumbprint\\\",\\\"CheckColor\\\":\\\"blue\\\",\\\"CheckNumber\\\":42,\\\"ReturnUrl\\\":\\\"https://client.example/callback?x=1&y=2\\\",\\\"ExpirationTime\\\":\\\"2030-01-02T03:04:05.123456Z\\\",\\\"ErrorMessage\\\":null,\\\"Email\\\":\\\"synthetic-email-hash\\\",\\\"UserGuid\\\":\\\"99999999-9999-4999-8999-999999999999\\\"}\""
+    },
+    {
+      "name": "error",
+      "key": "Models.SessionTempRecord.55555555-5555-4555-8555-555555555553",
+      "payload": {
+        "Guid": "55555555-5555-4555-8555-555555555553",
+        "UserId": 101,
+        "ClientId": "synthetic-client",
+        "RandomString": "synthetic-\"random\"\nÕun",
+        "Status": 3,
+        "PublicCertThumbprint": "synthetic-thumbprint",
+        "CheckColor": "blue",
+        "CheckNumber": 99,
+        "ReturnUrl": "https://client.example/callback?x=1&y=2",
+        "ExpirationTime": "2030-01-02T03:04:05.1234567Z",
+        "ErrorMessage": "synthetic error",
+        "Email": "synthetic-email-hash",
+        "UserGuid": "99999999-9999-4999-8999-999999999999"
+      },
+      "stored": "\"{\\\"Guid\\\":\\\"55555555-5555-4555-8555-555555555553\\\",\\\"UserId\\\":101,\\\"ClientId\\\":\\\"synthetic-client\\\",\\\"RandomString\\\":\\\"synthetic-\\\\\\\"random\\\\\\\"\\\\nÕun\\\",\\\"Status\\\":3,\\\"PublicCertThumbprint\\\":\\\"synthetic-thumbprint\\\",\\\"CheckColor\\\":\\\"blue\\\",\\\"CheckNumber\\\":99,\\\"ReturnUrl\\\":\\\"https://client.example/callback?x=1&y=2\\\",\\\"ExpirationTime\\\":\\\"2030-01-02T03:04:05.1234567Z\\\",\\\"ErrorMessage\\\":\\\"synthetic error\\\",\\\"Email\\\":\\\"synthetic-email-hash\\\",\\\"UserGuid\\\":\\\"99999999-9999-4999-8999-999999999999\\\"}\""
+    }
+  ]
+}

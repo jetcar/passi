@@ -19,6 +19,7 @@ pub struct AdminState {
     database: crate::pg_pool::ReconnectingClient,
     key_database: crate::pg_pool::ReconnectingClient,
     keys: Arc<KeyRing>,
+    web_keys: Option<Arc<KeyRing>>,
     refresh_gate: Mutex<()>,
     auto_refresh_until: DateTime<Utc>,
 }
@@ -34,16 +35,40 @@ struct Config {
     #[serde(default)]
     run: Option<String>,
     postgres_url: String,
+    #[serde(default)]
+    web_key_postgres_url: Option<String>,
     application_name: String,
     scheme: String,
     cookie_name: String,
     key_source: String,
 }
 
+fn validate_production_postgres_url(raw: &str) -> Result<(), &'static str> {
+    let url = url::Url::parse(raw).map_err(|_| "Invalid Admin PostgreSQL URL")?;
+    let database = url.path().trim_start_matches('/');
+    if url.scheme() != "postgresql"
+        || url.host_str().is_none_or(str::is_empty)
+        || database.is_empty()
+        || url.username().is_empty()
+        || url.password().is_none_or(str::is_empty)
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Admin production PostgreSQL URL is invalid");
+    }
+    if url.username() == "passi_contract" || database.starts_with("passi_admin_contract_") {
+        return Err("Admin production config cannot use synthetic database");
+    }
+    Ok(())
+}
+
 fn validate_config(config: &Config, mode: Mode) -> Result<(), &'static str> {
     let url = url::Url::parse(&config.postgres_url).map_err(|_| "Invalid Admin PostgreSQL URL")?;
     match mode {
         Mode::Contract => {
+            if config.web_key_postgres_url.is_some() {
+                return Err("Admin contract config cannot set webKeyPostgresUrl");
+            }
             let Some(run) = config.run.as_deref() else {
                 return Err("Admin requires isolated synthetic configuration");
             };
@@ -80,19 +105,9 @@ fn validate_config(config: &Config, mode: Mode) -> Result<(), &'static str> {
             {
                 return Err("Admin production identity is invalid");
             }
-            let database = url.path().trim_start_matches('/');
-            if url.scheme() != "postgresql"
-                || url.host_str().is_none_or(str::is_empty)
-                || database.is_empty()
-                || url.username().is_empty()
-                || url.password().is_none_or(str::is_empty)
-                || url.query().is_some()
-                || url.fragment().is_some()
-            {
-                return Err("Admin production PostgreSQL URL is invalid");
-            }
-            if url.username() == "passi_contract" || database.starts_with("passi_admin_contract_") {
-                return Err("Admin production config cannot use synthetic database");
+            validate_production_postgres_url(&config.postgres_url)?;
+            if let Some(web_url) = config.web_key_postgres_url.as_deref() {
+                validate_production_postgres_url(web_url)?;
             }
         }
     }
@@ -165,8 +180,8 @@ impl AdminState {
         }
         let auto_refresh_until = Utc::now() + chrono::Duration::minutes(2);
         let keys = KeyRing::new(Self::load_keys(&key_database).await?);
+        const KEYS_QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
         if mode == Mode::Production {
-            const KEYS_QUERY: &str = "SELECT CASE WHEN octet_length(\"Xml\") <= 16384 THEN \"Xml\" END FROM \"DataProtectionKeys\" ORDER BY \"Id\" DESC LIMIT 32";
             crate::admin_cookie::spawn_refresh_with_rotation(
                 config.postgres_url.clone(),
                 KEYS_QUERY,
@@ -174,10 +189,31 @@ impl AdminState {
                 true,
             );
         }
+        let web_keys = if let Some(web_url) = config.web_key_postgres_url.clone() {
+            let (web_db, web_conn) = crate::pg_pool::connect(&web_url, tokio_postgres::NoTls)
+                .await
+                .map_err(|_| "Cannot connect WebApp cookie key repository")?;
+            tokio::spawn(async move {
+                let _ = web_conn.await;
+            });
+            let ring = KeyRing::new(Self::load_keys(&web_db).await?);
+            if mode == Mode::Production {
+                crate::admin_cookie::spawn_refresh_with_rotation(
+                    web_url,
+                    KEYS_QUERY,
+                    Arc::clone(&ring),
+                    false,
+                );
+            }
+            Some(ring)
+        } else {
+            None
+        };
         Ok(Some(Self {
             database,
             key_database,
             keys,
+            web_keys,
             refresh_gate: Mutex::new(()),
             auto_refresh_until,
         }))
@@ -315,21 +351,26 @@ const WEB_AUTH_PURPOSES: [&str; 4] = [
 ];
 
 fn admin_actor(ticket: &CookieTicket) -> Option<&str> {
-    ticket.name_identifier().or_else(|| {
-        ticket
-            .identities
-            .first()?
-            .claims
-            .iter()
-            .find(|(kind, value)| {
-                !value.trim().is_empty()
-                    && (kind.eq_ignore_ascii_case(
-                        "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
-                    ) || kind.eq_ignore_ascii_case("email")
-                        || kind.eq_ignore_ascii_case("sub"))
-            })
-            .map(|(_, value)| value.as_str())
-    })
+    ticket
+        .identities
+        .iter()
+        .flat_map(|identity| &identity.claims)
+        .find(|(kind, value)| {
+            !value.trim().is_empty()
+                && (kind.eq_ignore_ascii_case(
+                    "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress",
+                ) || kind.eq_ignore_ascii_case("email"))
+        })
+        .map(|(_, value)| value.as_str())
+        .or_else(|| ticket.name_identifier())
+        .or_else(|| {
+            ticket
+                .identities
+                .iter()
+                .flat_map(|identity| &identity.claims)
+                .find(|(kind, value)| !value.trim().is_empty() && kind.eq_ignore_ascii_case("sub"))
+                .map(|(_, value)| value.as_str())
+        })
 }
 
 async fn manage_users(state: &AdminState, request: Request) -> Response {
@@ -344,12 +385,19 @@ async fn manage_users(state: &AdminState, request: Request) -> Response {
         None => None,
     };
     let now = Utc::now();
-    let ticket = keys.as_ref().and_then(|keys| {
-        session_cookie.as_deref().and_then(|value| {
-            keys.authenticate(value, now)
-                .or_else(|| keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now))
+    let ticket = keys
+        .as_ref()
+        .and_then(|keys| {
+            session_cookie.as_deref().and_then(|value| {
+                keys.authenticate(value, now)
+                    .or_else(|| keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now))
+            })
         })
-    });
+        .or_else(|| {
+            let value = session_cookie.as_deref()?;
+            let web_keys = state.web_keys.as_ref()?.current();
+            web_keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now)
+        });
     let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.is_authenticated()) else {
         return unauthorized(&headers);
     };
@@ -1063,6 +1111,7 @@ mod tests {
         Config {
             run: run.map(str::to_owned),
             postgres_url: postgres_url.to_owned(),
+            web_key_postgres_url: None,
             application_name: "PassiApp".to_owned(),
             scheme: "Cookies".to_owned(),
             cookie_name: ".AspNetCore.Cookies".to_owned(),
@@ -1145,8 +1194,14 @@ mod tests {
 
     #[test]
     fn production_config_accepts_external_database() {
-        let config = config(None, "postgresql://passi:secret@db.internal:5432/passi");
+        let mut config = config(None, "postgresql://passi:secret@db.internal:5432/passi");
         assert!(validate_config(&config, Mode::Production).is_ok());
+        config.web_key_postgres_url =
+            Some("postgresql://passi:secret@db.internal:5432/WebApp".to_owned());
+        assert!(validate_config(&config, Mode::Production).is_ok());
+        config.web_key_postgres_url =
+            Some("postgresql://passi:secret@db.internal:5432/WebApp?sslmode=disable".to_owned());
+        assert!(validate_config(&config, Mode::Production).is_err());
     }
 
     #[test]

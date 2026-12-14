@@ -6,6 +6,9 @@ import { listUsers, updateService, updateStatus } from '../admin/userAccessApi'
 const { t } = useI18n()
 const searchInput = ref('')
 const search = ref('')
+const statusFilter = ref('all')
+const sortBy = ref('created')
+const sortDir = ref('desc')
 const page = ref(0)
 const pageSize = ref(100)
 const users = ref([])
@@ -16,6 +19,8 @@ const pending = ref(new Set())
 let searchTimer
 
 const serviceIds = ['passi', 'mailer', 'smarthome', 'finance']
+const statusOptions = ['all', 'active', 'pending_confirmation', 'suspended']
+const sortOptions = ['created', 'email', 'last_session']
 const canGoBack = computed(() => page.value > 0)
 const canGoForward = computed(() => users.value.length === pageSize.value)
 
@@ -23,14 +28,39 @@ watch(searchInput, value => {
     clearTimeout(searchTimer)
     searchTimer = setTimeout(() => { search.value = value.trim(); page.value = 0 }, 250)
 })
+watch([statusFilter, sortBy, sortDir], () => {
+    if (page.value !== 0) {
+        page.value = 0
+        return
+    }
+    load()
+})
 watch([search, page], load)
+
+function toggleSort(field) {
+    if (sortBy.value === field) {
+        sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc'
+    } else {
+        sortBy.value = field
+        sortDir.value = field === 'email' ? 'asc' : 'desc'
+    }
+}
+
+function sortIcon(field) {
+    if (sortBy.value !== field) return 'bi-arrow-down-up text-muted'
+    return sortDir.value === 'asc' ? 'bi-arrow-up' : 'bi-arrow-down'
+}
 
 async function load() {
     loading.value = true
     error.value = ''
     forbidden.value = false
     try {
-        const result = await listUsers(page.value, search.value)
+        const result = await listUsers(page.value, search.value, {
+            status: statusFilter.value,
+            sort: sortBy.value,
+            dir: sortDir.value,
+        })
         users.value = result.items || []
         pageSize.value = result.pageSize || 100
     } catch (reason) {
@@ -87,10 +117,34 @@ onMounted(load)
                 <h1 id="user-management-title" class="h2 mb-1">{{ t('userManagement.title') }}</h1>
                 <p class="text-muted mb-0">{{ t('userManagement.description') }}</p>
             </div>
-            <div class="input-group user-search">
-                <label class="input-group-text" for="user-search">{{ t('userManagement.search') }}</label>
-                <input id="user-search" v-model="searchInput" class="form-control" type="search"
-                       :placeholder="t('userManagement.searchPlaceholder')" autocomplete="off">
+            <div class="d-flex flex-wrap gap-2 align-items-center user-controls">
+                <div class="input-group user-search">
+                    <label class="input-group-text" for="user-search">{{ t('userManagement.search') }}</label>
+                    <input id="user-search" v-model="searchInput" class="form-control" type="search"
+                           :placeholder="t('userManagement.searchPlaceholder')" autocomplete="off">
+                </div>
+                <div class="input-group user-filter">
+                    <label class="input-group-text" for="user-status-filter">{{ t('userManagement.statusLabel') }}</label>
+                    <select id="user-status-filter" v-model="statusFilter" class="form-select">
+                        <option v-for="option in statusOptions" :key="option" :value="option">
+                            {{ option === 'all' ? t('userManagement.allStatuses') : statusLabel(option) }}
+                        </option>
+                    </select>
+                </div>
+                <div class="input-group user-sort">
+                    <label class="input-group-text" for="user-sort-by">{{ t('userManagement.sortLabel') }}</label>
+                    <select id="user-sort-by" v-model="sortBy" class="form-select">
+                        <option v-for="option in sortOptions" :key="option" :value="option">
+                            {{ t(`userManagement.sort.${option}`) }}
+                        </option>
+                    </select>
+                    <button type="button" class="btn btn-outline-secondary"
+                            :title="sortDir === 'asc' ? t('userManagement.sortDir.asc') : t('userManagement.sortDir.desc')"
+                            :aria-label="sortDir === 'asc' ? t('userManagement.sortDir.asc') : t('userManagement.sortDir.desc')"
+                            @click="sortDir = sortDir === 'asc' ? 'desc' : 'asc'">
+                        <i class="bi" :class="sortDir === 'asc' ? 'bi-sort-up' : 'bi-sort-down'" aria-hidden="true"></i>
+                    </button>
+                </div>
             </div>
         </div>
 
@@ -105,10 +159,22 @@ onMounted(load)
         <div v-else-if="users.length" class="table-responsive">
             <table class="table table-hover align-middle bg-white">
                 <thead class="table-light"><tr>
-                    <th scope="col">{{ t('userManagement.account') }}</th>
+                    <th scope="col">
+                        <button type="button" class="btn btn-link p-0 text-decoration-none text-reset fw-semibold sort-header"
+                                @click="toggleSort('email')">
+                            {{ t('userManagement.account') }}
+                            <i class="bi ms-1" :class="sortIcon('email')" aria-hidden="true"></i>
+                        </button>
+                    </th>
                     <th scope="col">{{ t('userManagement.statusLabel') }}</th>
                     <th scope="col">{{ t('userManagement.device') }}</th>
-                    <th scope="col">{{ t('userManagement.lastSession') }}</th>
+                    <th scope="col">
+                        <button type="button" class="btn btn-link p-0 text-decoration-none text-reset fw-semibold sort-header"
+                                @click="toggleSort('last_session')">
+                            {{ t('userManagement.lastSession') }}
+                            <i class="bi ms-1" :class="sortIcon('last_session')" aria-hidden="true"></i>
+                        </button>
+                    </th>
                     <th v-for="service in serviceIds" :key="service" scope="col" class="text-center">{{ t(`userManagement.services.${service}`) }}</th>
                 </tr></thead>
                 <tbody>
@@ -146,7 +212,11 @@ onMounted(load)
 </template>
 
 <style scoped>
-.user-search { width: min(100%, 28rem); }
+.user-controls { max-width: 100%; }
+.user-search { width: min(100%, 20rem); }
+.user-filter { width: min(100%, 16rem); }
+.user-sort { width: min(100%, 18rem); }
+.sort-header { vertical-align: baseline; }
 .account-cell { min-width: 13rem; }
 td, th { white-space: nowrap; }
 </style>

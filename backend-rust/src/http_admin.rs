@@ -459,6 +459,88 @@ async fn manage_users(state: &AdminState, request: Request) -> Response {
     response
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UserStatusFilter {
+    All,
+    Active,
+    PendingConfirmation,
+    Suspended,
+}
+
+impl UserStatusFilter {
+    fn parse(raw: Option<&str>) -> Result<Self, ()> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("all") => Ok(Self::All),
+            Some("active") => Ok(Self::Active),
+            Some("pending_confirmation") => Ok(Self::PendingConfirmation),
+            Some("suspended") => Ok(Self::Suspended),
+            Some(_) => Err(()),
+        }
+    }
+
+    fn as_sql_param(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Active => Some("active"),
+            Self::PendingConfirmation => Some("pending_confirmation"),
+            Self::Suspended => Some("suspended"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UserSortField {
+    Created,
+    Email,
+    LastSession,
+}
+
+impl UserSortField {
+    fn parse(raw: Option<&str>) -> Result<Self, ()> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("created") => Ok(Self::Created),
+            Some("email") => Ok(Self::Email),
+            Some("last_session") => Ok(Self::LastSession),
+            Some(_) => Err(()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SortDir {
+    Asc,
+    Desc,
+}
+
+impl SortDir {
+    fn parse(raw: Option<&str>, field: UserSortField) -> Result<Self, ()> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None => Ok(match field {
+                UserSortField::Email => Self::Asc,
+                UserSortField::Created | UserSortField::LastSession => Self::Desc,
+            }),
+            Some("asc") => Ok(Self::Asc),
+            Some("desc") => Ok(Self::Desc),
+            Some(_) => Err(()),
+        }
+    }
+}
+
+fn managed_users_order_by(field: UserSortField, dir: SortDir) -> &'static str {
+    match (field, dir) {
+        (UserSortField::Created, SortDir::Asc) => r#"u."CreationTime" ASC, u."Id" ASC"#,
+        (UserSortField::Created, SortDir::Desc) => r#"u."CreationTime" DESC, u."Id" DESC"#,
+        (UserSortField::Email, SortDir::Asc) => r#"lower(u."EmailHash") ASC, u."Id" ASC"#,
+        (UserSortField::Email, SortDir::Desc) => r#"lower(u."EmailHash") DESC, u."Id" DESC"#,
+        (UserSortField::LastSession, SortDir::Asc) => {
+            r#"s."CreationTime" ASC NULLS LAST, u."Id" ASC"#
+        }
+        (UserSortField::LastSession, SortDir::Desc) => {
+            r#"s."CreationTime" DESC NULLS LAST, u."Id" DESC"#
+        }
+    }
+}
+
 async fn list_managed_users(
     state: &AdminState,
     headers: &HeaderMap,
@@ -489,11 +571,36 @@ async fn list_managed_users(
             headers,
         );
     }
+    let Ok(status_filter) = UserStatusFilter::parse(params.get("status").map(String::as_str))
+    else {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_status"}),
+            headers,
+        );
+    };
+    let Ok(sort_field) = UserSortField::parse(params.get("sort").map(String::as_str)) else {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_sort"}),
+            headers,
+        );
+    };
+    let Ok(sort_dir) = SortDir::parse(params.get("dir").map(String::as_str), sort_field) else {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_dir"}),
+            headers,
+        );
+    };
     let search = search.map(|s| format!("%{s}%"));
+    let status_param = status_filter.as_sql_param();
     let offset = page * 100;
+    let order_by = managed_users_order_by(sort_field, sort_dir);
+    let sql = format!("{MANAGED_USERS_QUERY_BASE}\nORDER BY {order_by} LIMIT 100 OFFSET $3");
     let rows = match state
         .database
-        .query(MANAGED_USERS_QUERY, &[&search, &offset])
+        .query(&sql, &[&search, &status_param, &offset])
         .await
     {
         Ok(rows) => rows,
@@ -513,7 +620,7 @@ async fn list_managed_users(
     )
 }
 
-const MANAGED_USERS_QUERY: &str = r#"
+const MANAGED_USERS_QUERY_BASE: &str = r#"
 SELECT jsonb_build_object(
   'id',u."Id", 'email',u."EmailHash", 'createdAt',u."CreationTime",
   'pendingConfirmation',i."IsConfirmed" IS FALSE,
@@ -532,7 +639,7 @@ LEFT JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=u."Id"
 LEFT JOIN "Devices" d ON d."Id"=u."DeviceId"
 LEFT JOIN LATERAL (SELECT "Guid","CreationTime","ExpirationTime","Status" FROM "Sessions" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Guid" DESC LIMIT 1) s ON true
 WHERE ($1::text IS NULL OR lower(u."EmailHash") LIKE lower($1) OR u."Id"::text LIKE $1)
-ORDER BY u."CreationTime" DESC LIMIT 100 OFFSET $2
+  AND ($2::text IS NULL OR (CASE WHEN COALESCE(a."IsSuspended",false) THEN 'suspended' WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END) = $2)
 "#;
 
 async fn update_user_access(
@@ -1107,8 +1214,8 @@ LEFT JOIN "Devices" d ON d."Id"=u."DeviceId" ORDER BY u."CreationTime" DESC
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessTarget, Config, Mode, csrf_matches, is_same_origin, load_config, parse_access_target,
-        validate_config,
+        AccessTarget, Config, Mode, SortDir, UserSortField, UserStatusFilter, csrf_matches,
+        is_same_origin, load_config, managed_users_order_by, parse_access_target, validate_config,
     };
     use axum::http::{HeaderMap, HeaderValue};
 
@@ -1243,6 +1350,47 @@ mod tests {
         let mut config = config(None, "postgresql://passi:secret@db.internal:5432/passi");
         config.cookie_name = ".Other.Cookies".to_owned();
         assert!(validate_config(&config, Mode::Production).is_err());
+    }
+
+    #[test]
+    fn managed_users_filter_and_sort_reject_unknown_values() {
+        assert_eq!(UserStatusFilter::parse(None), Ok(UserStatusFilter::All));
+        assert_eq!(
+            UserStatusFilter::parse(Some("all")),
+            Ok(UserStatusFilter::All)
+        );
+        assert_eq!(
+            UserStatusFilter::parse(Some("active")),
+            Ok(UserStatusFilter::Active)
+        );
+        assert_eq!(
+            UserStatusFilter::parse(Some("pending_confirmation")),
+            Ok(UserStatusFilter::PendingConfirmation)
+        );
+        assert_eq!(
+            UserStatusFilter::parse(Some("suspended")),
+            Ok(UserStatusFilter::Suspended)
+        );
+        assert!(UserStatusFilter::parse(Some("deleted")).is_err());
+
+        assert_eq!(UserSortField::parse(None), Ok(UserSortField::Created));
+        assert_eq!(
+            UserSortField::parse(Some("email")),
+            Ok(UserSortField::Email)
+        );
+        assert_eq!(
+            UserSortField::parse(Some("last_session")),
+            Ok(UserSortField::LastSession)
+        );
+        assert!(UserSortField::parse(Some("password")).is_err());
+
+        assert_eq!(SortDir::parse(None, UserSortField::Email), Ok(SortDir::Asc));
+        assert_eq!(
+            SortDir::parse(None, UserSortField::LastSession),
+            Ok(SortDir::Desc)
+        );
+        assert!(SortDir::parse(Some("sideways"), UserSortField::Email).is_err());
+        assert!(managed_users_order_by(UserSortField::LastSession, SortDir::Desc).contains("NULLS LAST"));
     }
 
     #[test]

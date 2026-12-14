@@ -30,9 +30,12 @@ async function request(path = '', options = {}) {
     return data
 }
 
-export async function listUsers(page = 0, search = '') {
+export async function listUsers(page = 0, search = '', options = {}) {
     const query = new URLSearchParams({ page: String(page) })
     if (search.trim()) query.set('search', search.trim())
+    if (options.status && options.status !== 'all') query.set('status', options.status)
+    if (options.sort) query.set('sort', options.sort)
+    if (options.dir) query.set('dir', options.dir)
     return request(`?${query}`)
 }
 

@@ -1,6 +1,6 @@
 name: Monthly dependency update and release
 
-# Once a month: update NuGet, npm and Gradle dependencies (including major versions), run every test suite
+# Once a month: update Rust (Cargo), npm and Gradle dependencies, run every test suite
 # and build, and — only if all of that passes — push the update to main, deploy the backend and create an
 # Android production *draft* release (you start the rollout in Play Console).
 # If anything fails, nothing is released and a PR with the attempted update is opened instead.
@@ -40,10 +40,8 @@ jobs:
           ref: main
           fetch-depth: 0 # tags are needed to compute the next app version
 
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '10.0.x'
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -54,7 +52,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 23 # matches the node:23 build stage in Dockerfile
+          node-version: 24
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -77,16 +75,16 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
           : > "$UPDATES_FILE"
 
-      - name: Update NuGet packages
+      - name: Update Rust crates
         run: |
-          dotnet tool install --global dotnet-outdated-tool
-          dotnet outdated passi.sln --upgrade | tee -a "$UPDATES_FILE"
+          echo "== backend-rust" | tee -a "$UPDATES_FILE"
+          cargo update --manifest-path backend-rust/Cargo.toml 2>&1 | tee -a "$UPDATES_FILE"
 
       - name: Update npm packages
         run: |
           for dir in WebApp/vue-project OpenIDC/vue-project; do
             echo "== $dir" | tee -a "$UPDATES_FILE"
-            (cd "$dir" && npx --yes npm-check-updates --upgrade | tee -a "$UPDATES_FILE" && npm install --no-audit --no-fund)
+            (cd "$dir" && npx --yes npm-check-updates --upgrade --target minor | tee -a "$UPDATES_FILE" && npm install --no-package-lock --no-audit --no-fund)
           done
 
       - name: Prepare Android build (CI-only files, never committed)
@@ -117,9 +115,10 @@ jobs:
         id: changes
         run: |
           # Stage only dependency manifests — never build outputs (wwwroot), local.properties or google-services.json.
-          git add -- '*.csproj' \
-            WebApp/vue-project/package.json WebApp/vue-project/package-lock.json \
-            OpenIDC/vue-project/package.json OpenIDC/vue-project/package-lock.json \
+          git add -- \
+            backend-rust/Cargo.toml backend-rust/Cargo.lock \
+            WebApp/vue-project/package.json \
+            OpenIDC/vue-project/package.json \
             android-native/build.gradle.kts android-native/app/build.gradle.kts android-native/e2e/build.gradle.kts \
             android-native/gradle/wrapper android-native/gradlew android-native/gradlew.bat
           if git diff --cached --quiet; then
@@ -131,9 +130,11 @@ jobs:
             git show --stat --format="%h %s" HEAD
           fi
 
-      - name: Build and test backend (.NET)
+      - name: Build and test backend (Rust)
         if: steps.changes.outputs.any == 'true'
-        run: dotnet test passi.sln -c Release
+        run: |
+          cargo test --manifest-path backend-rust/Cargo.toml --lib
+          cargo check --manifest-path backend-rust/Cargo.toml --bins
 
       - name: Build Vue apps
         if: steps.changes.outputs.any == 'true'

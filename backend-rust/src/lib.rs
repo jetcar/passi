@@ -20,7 +20,8 @@ mod http_delete_device;
 mod http_devices;
 mod http_format;
 mod http_input;
-pub mod http_mailler;
+#[path = "mailler_smtp.rs"]
+pub(crate) mod smtp;
 pub mod http_mcp_discovery;
 pub mod http_mcp_read;
 pub mod http_news;

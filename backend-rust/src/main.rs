@@ -166,11 +166,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(state) => passi_backend::http_admin::with_admin(application, state),
         None => application,
     };
-    let application =
-        match passi_backend::http_mailler::MaillerState::from_environment(address).await? {
-            Some(state) => passi_backend::http_mailler::with_mailler(application, state),
-            None => application,
-        };
     let mut web_login_tls = None;
     let application = match passi_backend::http_news::NewsState::from_environment(address).await? {
         Some(state) => {

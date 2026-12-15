@@ -3,7 +3,7 @@
 //! Contract mode still uses the isolated email recorder. This transport is only
 //! constructed when `PASSI_SMTP_HOST` is explicitly configured.
 
-use crate::http_mailler::smtp::{Message, Transport, mailboxes};
+use crate::smtp::{Message, Transport, mailboxes};
 use mailparse::SingleInfo;
 use serde_json::{Map, Value};
 use std::time::Duration;

@@ -11,7 +11,7 @@ use base64::{
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use chrono::{DateTime, Datelike, Utc};
 use hmac::{Hmac, KeyInit, Mac};
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use sha2::{Sha256, Sha512};
 use std::{
     collections::BTreeMap,

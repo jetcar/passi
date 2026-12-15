@@ -10,7 +10,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rsa::{
-    BigUint, Pkcs1v15Sign, Pss, RsaPublicKey,
+    BoxedUint, Pkcs1v15Sign, Pss, RsaPublicKey,
     sha2::{Digest, Sha256, Sha384, Sha512},
 };
 use serde::Deserialize;
@@ -113,7 +113,10 @@ impl OidcState {
             let e = URL_SAFE_NO_PAD
                 .decode(jwk.e)
                 .map_err(|_| "Invalid OIDC exponent")?;
-            let key = RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
+            let key = RsaPublicKey::new(
+                BoxedUint::from_be_slice_vartime(&n),
+                BoxedUint::from_be_slice_vartime(&e),
+            )
                 .map_err(|_| "Invalid OIDC RSA key")?;
             keys.push(TrustKey { id: jwk.kid, key });
         }
@@ -272,7 +275,7 @@ impl OidcState {
         let public = &matching[0].key;
         self.metadata = Some(
             serde_json::json!({"keys":[{"kty":"RSA","use":"sig","kid":key,"alg":"RS256",
-            "n":URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]}),
+            "n":URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),"e":URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime())}]}),
         );
         Ok(())
     }
@@ -432,9 +435,9 @@ fn verify(key: &RsaPublicKey, algorithm: &str, message: &[u8], signature: &[u8])
             &Sha512::digest(message),
             signature,
         ),
-        "PS256" => key.verify(Pss::new::<Sha256>(), &Sha256::digest(message), signature),
-        "PS384" => key.verify(Pss::new::<Sha384>(), &Sha384::digest(message), signature),
-        "PS512" => key.verify(Pss::new::<Sha512>(), &Sha512::digest(message), signature),
+        "PS256" => key.verify(Pss::<Sha256>::new(), &Sha256::digest(message), signature),
+        "PS384" => key.verify(Pss::<Sha384>::new(), &Sha384::digest(message), signature),
+        "PS512" => key.verify(Pss::<Sha512>::new(), &Sha512::digest(message), signature),
         _ => return false,
     }
     .is_ok()
@@ -768,7 +771,14 @@ mod metadata_tests {
     use super::*;
     use crate::webapp_static::{read_static, safe_relative};
     fn state() -> OidcState {
-        OidcState::from_jwks("http://127.0.0.1:53210/openidc".into(), br#"{"keys":[{"kty":"RSA","kid":"selected","n":"DKE","e":"EQ"},{"kty":"RSA","kid":"other","n":"DKE","e":"EQ"}]}"#).unwrap()
+        let mut modulus = [0xA5u8; 128];
+        modulus[0] |= 0x80;
+        modulus[127] |= 0x01;
+        let n = URL_SAFE_NO_PAD.encode(modulus);
+        let jwks = format!(
+            r#"{{"keys":[{{"kty":"RSA","kid":"selected","n":"{n}","e":"AQAB"}},{{"kty":"RSA","kid":"other","n":"{n}","e":"AQAB"}}]}}"#
+        );
+        OidcState::from_jwks("http://127.0.0.1:53210/openidc".into(), jwks.as_bytes()).unwrap()
     }
     #[test]
     fn metadata_publishes_only_explicit_unique_key() {

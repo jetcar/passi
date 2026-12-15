@@ -6,7 +6,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Local, Utc};
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

@@ -8,7 +8,7 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -619,7 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn propagates_traceparent_and_records_client_and_internal_spans() {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut crate::os_rng::OsRng, 2048).unwrap();
         let auth = GcpServiceAccountAuth::from_parts(
             "http://127.0.0.1:1/token".into(),
             "test-project".into(),

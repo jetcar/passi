@@ -9,7 +9,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Utc};
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde_json::{Value, json};
 
 pub(crate) const DYNAMIC_CLIENT_KEY_PREFIX: &str = "OpenIDC.Models.OidcClient.oidc:dynamic:";

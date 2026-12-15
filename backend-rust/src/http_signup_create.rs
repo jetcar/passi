@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use std::{io::Write, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 

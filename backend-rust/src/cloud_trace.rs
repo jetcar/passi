@@ -473,7 +473,7 @@ mod tests {
     }
 
     fn test_exporter(base: &str, qps: f64) -> (TraceExporter, TraceWorker) {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut crate::os_rng::OsRng, 2048).unwrap();
         let auth = GcpServiceAccountAuth::from_parts(
             format!("{base}/token"),
             "test-project".into(),

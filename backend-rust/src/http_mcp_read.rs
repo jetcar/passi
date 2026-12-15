@@ -12,7 +12,7 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Timelike, Utc};
 use rsa::{
-    BigUint, Pkcs1v15Sign, RsaPublicKey,
+    BoxedUint, Pkcs1v15Sign, RsaPublicKey,
     sha2::{Digest, Sha256},
 };
 use serde::Deserialize;
@@ -258,7 +258,10 @@ impl McpReadState {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned(),
-                key: RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e))
+                key: RsaPublicKey::new(
+                    BoxedUint::from_be_slice_vartime(&n),
+                    BoxedUint::from_be_slice_vartime(&e),
+                )
                     .map_err(|_| ())?,
             });
         }

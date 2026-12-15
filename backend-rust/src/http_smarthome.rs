@@ -9,9 +9,9 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Timelike, Utc};
+use crate::os_rng::OsRng;
 use rsa::{
-    BigUint, Pkcs1v15Sign, RsaPublicKey,
-    rand_core::{OsRng, RngCore},
+    BoxedUint, Pkcs1v15Sign, RsaPublicKey,
     sha2::{Digest, Sha256},
 };
 use serde::{
@@ -478,7 +478,11 @@ impl SmartHomeState {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_owned(),
-                RsaPublicKey::new(BigUint::from_bytes_be(&n), BigUint::from_bytes_be(&e)).ok()?,
+                RsaPublicKey::new(
+                    BoxedUint::from_be_slice_vartime(&n),
+                    BoxedUint::from_be_slice_vartime(&e),
+                )
+                .ok()?,
             ));
         }
         Some(keys)

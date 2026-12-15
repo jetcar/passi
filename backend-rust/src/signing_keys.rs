@@ -274,9 +274,9 @@ pub(crate) mod test_support {
     use super::*;
     use axum::{Json, Router, routing::get};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+    use crate::os_rng::OsRng;
     use rsa::{
         Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey,
-        rand_core::OsRng,
         sha2::{Digest, Sha256},
         traits::PublicKeyParts,
     };
@@ -339,7 +339,7 @@ pub(crate) mod test_support {
         }
         pub async fn rotate(&self, kid: &str) {
             let public = RsaPublicKey::from(&self.private[usize::from(kid != "old")]);
-            *self.document.lock().await = json!({"keys":[{"kty":"RSA","kid":kid,"alg":"RS256","use":"sig","n":URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),"e":URL_SAFE_NO_PAD.encode(public.e().to_bytes_be())}]});
+            *self.document.lock().await = json!({"keys":[{"kty":"RSA","kid":kid,"alg":"RS256","use":"sig","n":URL_SAFE_NO_PAD.encode(public.n().to_be_bytes_trimmed_vartime()),"e":URL_SAFE_NO_PAD.encode(public.e().to_be_bytes_trimmed_vartime())}]});
         }
         pub fn token(&self, kid: &str) -> String {
             let head = URL_SAFE_NO_PAD.encode(json!({"alg":"RS256","kid":kid}).to_string());

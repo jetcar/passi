@@ -47,6 +47,7 @@ mod oidc_logout;
 pub use oidc_logout::configured as oidc_logout_configured;
 pub mod observability;
 pub mod oidc_token;
+pub(crate) mod os_rng;
 pub mod pg_pool;
 pub mod postgres_store;
 pub mod redis_codec;

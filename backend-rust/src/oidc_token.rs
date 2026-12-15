@@ -607,7 +607,7 @@ impl TokenExchange {
         let signature = self
             .key
             .sign_with_rng(
-                &mut rsa::rand_core::OsRng,
+                &mut crate::os_rng::OsRng,
                 Pkcs1v15Sign::new::<Sha256>(),
                 &Sha256::digest(input.as_bytes()),
             )

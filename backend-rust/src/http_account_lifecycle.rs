@@ -6,7 +6,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor},

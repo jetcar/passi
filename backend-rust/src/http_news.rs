@@ -1508,7 +1508,7 @@ async fn put_reaction(
     kind: &str,
     on: bool,
 ) -> Response {
-    use rsa::rand_core::{OsRng, RngCore};
+    use crate::os_rng::OsRng;
     let peer = request
         .extensions()
         .get::<axum::extract::ConnectInfo<SocketAddr>>()

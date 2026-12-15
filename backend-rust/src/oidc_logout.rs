@@ -8,7 +8,7 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use sha2::Sha256;
 
 const COOKIE: &str = "Passi.Logout.Antiforgery";

@@ -6,7 +6,7 @@ use axum::{
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde::{
     Deserialize, Deserializer,
     de::{Error as _, IgnoredAny, MapAccess, Visitor},
@@ -318,7 +318,7 @@ pub(crate) async fn bounded_response(
 }
 
 // Rejection sampling preserves uniform bounds without modulo bias.
-fn random_range(low: u32, high: u32) -> Result<u32, rsa::rand_core::Error> {
+fn random_range(low: u32, high: u32) -> Result<u32, getrandom::Error> {
     let width = high - low;
     let limit = u32::MAX - u32::MAX % width;
     loop {

@@ -1745,9 +1745,9 @@ mod tests {
             routing::get,
         };
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        use crate::os_rng::OsRng;
         use rsa::{
             Pkcs1v15Sign, RsaPrivateKey,
-            rand_core::OsRng,
             sha2::{Digest, Sha256},
             traits::PublicKeyParts,
         };
@@ -1766,8 +1766,8 @@ mod tests {
 
         let private_key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
         let pub_key = private_key.to_public_key();
-        let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.n().to_bytes_be());
-        let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.e().to_bytes_be());
+        let n_b64 = URL_SAFE_NO_PAD.encode(pub_key.n().to_be_bytes_trimmed_vartime());
+        let e_b64 = URL_SAFE_NO_PAD.encode(pub_key.e().to_be_bytes_trimmed_vartime());
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

@@ -11,7 +11,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{Timelike, Utc};
-use rsa::rand_core::{OsRng, RngCore};
+use crate::os_rng::OsRng;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};

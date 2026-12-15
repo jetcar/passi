@@ -199,7 +199,7 @@ mod tests {
     }
 
     fn test_notifier(base: &str) -> FirebaseNotifier {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut crate::os_rng::OsRng, 2048).unwrap();
         FirebaseNotifier::from_parts(
             format!("{base}/token"),
             base.to_owned(),
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn test_key_has_a_stable_pem_projection() {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = RsaPrivateKey::new(&mut crate::os_rng::OsRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap();
         assert!(parse_key(&pem, "Firebase").is_ok());
     }

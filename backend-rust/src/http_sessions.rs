@@ -102,12 +102,12 @@ pub(crate) async fn endpoint(
             Err(_) => return crate::http_format::internal_error(),
         };
     if cancel {
-        return match repository.cancel(id).await {
+        return match crate::observability::trace_span("auth.cancel", repository.cancel(id)).await {
             Ok(()) => StatusCode::OK.into_response(),
             Err(_) => crate::http_format::internal_error(),
         };
     }
-    let session = match repository.check(id).await {
+    let session = match crate::observability::trace_span("auth.check", repository.check(id)).await {
         Ok(Some(session)) => session,
         Ok(None) => return text_error("Session not found", headers),
         Err(_) => return crate::http_format::internal_error(),
@@ -162,9 +162,11 @@ pub(crate) async fn sync_endpoint(
         .into_iter()
         .flatten()
         .collect();
-    match repository
-        .sync_accounts_for_query(&guids, input.device_id.as_deref())
-        .await
+    match crate::observability::trace_span(
+        "auth.sync_accounts",
+        repository.sync_accounts_for_query(&guids, input.device_id.as_deref()),
+    )
+    .await
     {
         Ok(accounts) => crate::http_format::json(
             StatusCode::OK,
@@ -257,9 +259,11 @@ pub(crate) async fn active_endpoint(
             Ok(repository) => repository,
             Err(_) => return crate::http_format::internal_error(),
         };
-    let session = match repository
-        .get_active_for_query(input.device_id.as_deref(), Utc::now())
-        .await
+    let session = match crate::observability::trace_span(
+        "auth.get_active_session",
+        repository.get_active_for_query(input.device_id.as_deref(), Utc::now()),
+    )
+    .await
     {
         Ok(Some(session)) => session,
         Ok(None) => return StatusCode::OK.into_response(),

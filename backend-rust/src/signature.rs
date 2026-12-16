@@ -59,26 +59,28 @@ pub(crate) fn verify_strict(
     signature: &str,
     public_cert: &str,
 ) -> Result<bool, ()> {
-    let bytes = decode_base64(public_cert).ok_or(())?;
-    let cert = certificate(&bytes).ok_or(())?;
-    let spki = cert
-        .tbs_certificate
-        .subject_public_key_info
-        .to_der()
-        .map_err(|_| ())?;
-    let key = RsaPublicKey::from_public_key_der(&spki).map_err(|_| ())?;
-    let signature = decode_base64(signature).ok_or(())?;
-    // Encoding.ASCII replaces each non-ASCII UTF-16 code unit, including each
-    // half of a surrogate pair, with '?'. It does not sign UTF-8 bytes.
-    let ascii: Vec<_> = challenge
-        .encode_utf16()
-        .map(|unit| if unit <= 127 { unit as u8 } else { b'?' })
-        .collect();
-    Ok(key
-        .verify(
-            Pkcs1v15Sign::new::<Sha512>(),
-            &Sha512::digest(ascii),
-            &signature,
-        )
-        .is_ok())
+    crate::observability::trace_sync("crypto.rsa.verify", || {
+        let bytes = decode_base64(public_cert).ok_or(())?;
+        let cert = certificate(&bytes).ok_or(())?;
+        let spki = cert
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .map_err(|_| ())?;
+        let key = RsaPublicKey::from_public_key_der(&spki).map_err(|_| ())?;
+        let signature = decode_base64(signature).ok_or(())?;
+        // Encoding.ASCII replaces each non-ASCII UTF-16 code unit, including each
+        // half of a surrogate pair, with '?'. It does not sign UTF-8 bytes.
+        let ascii: Vec<_> = challenge
+            .encode_utf16()
+            .map(|unit| if unit <= 127 { unit as u8 } else { b'?' })
+            .collect();
+        Ok(key
+            .verify(
+                Pkcs1v15Sign::new::<Sha512>(),
+                &Sha512::digest(ascii),
+                &signature,
+            )
+            .is_ok())
+    })
 }

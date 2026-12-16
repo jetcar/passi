@@ -158,16 +158,18 @@ async fn start(
         other => other.to_string(),
     };
     let repository = SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None)?;
-    let session = repository
-        .begin(&BeginSession {
+    let session = crate::observability::trace_span(
+        "auth.start.begin_session",
+        repository.begin(&BeginSession {
             username: username.to_owned(),
             client_id: input.client_id.clone(),
             random_string: input.random_string,
             color: Some(color),
             return_url: input.return_url.clone(),
             check_number: input.check_number,
-        })
-        .await?;
+        }),
+    )
+    .await?;
     let host = input.return_url.as_deref().map(return_host);
     let api_base_url = match &target {
         NotificationTarget::Contract(_) => "https://contract.example/passiapi",

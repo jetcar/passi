@@ -67,13 +67,16 @@ impl RedisStore {
             return Err(StoreError::InvalidExpiry);
         }
         let raw = redis_codec::encode(value)?;
-        redis::cmd("SET")
-            .arg(key)
-            .arg(raw)
-            .arg("PX")
-            .arg(milliseconds)
-            .query_async::<()>(&mut self.connection.clone())
-            .await?;
+        crate::observability::trace_client_span("redis.set", async {
+            redis::cmd("SET")
+                .arg(key)
+                .arg(raw)
+                .arg("PX")
+                .arg(milliseconds)
+                .query_async::<()>(&mut self.connection.clone())
+                .await
+        })
+        .await?;
         Ok(())
     }
 
@@ -86,10 +89,13 @@ impl RedisStore {
     }
 
     pub(crate) async fn get_raw(&self, key: &str) -> Result<Option<String>, StoreError> {
-        Ok(redis::cmd("GET")
-            .arg(key)
-            .query_async(&mut self.connection.clone())
-            .await?)
+        Ok(crate::observability::trace_client_span("redis.get", async {
+            redis::cmd("GET")
+                .arg(key)
+                .query_async(&mut self.connection.clone())
+                .await
+        })
+        .await?)
     }
 
     /// Atomic fixed-window admission matching the production .NET Redis limiter.
@@ -112,10 +118,14 @@ return { current, ttl }"#;
         if milliseconds == 0 || permit_limit == 0 {
             return Err(StoreError::InvalidExpiry);
         }
-        let (current, ttl): (i64, i64) = redis::Script::new(SCRIPT)
-            .key(key)
-            .arg(milliseconds)
-            .invoke_async(&mut self.connection.clone())
+        let (current, ttl): (i64, i64) =
+            crate::observability::trace_client_span("redis.rate_limit", async {
+                redis::Script::new(SCRIPT)
+                    .key(key)
+                    .arg(milliseconds)
+                    .invoke_async(&mut self.connection.clone())
+                    .await
+            })
             .await?;
         let acquired = current <= i64::from(permit_limit);
         Ok((
@@ -153,14 +163,17 @@ return 1"#;
             return Err(StoreError::InvalidExpiry);
         }
         let raw = redis_codec::encode(value)?;
-        let added: i64 = redis::Script::new(SCRIPT)
-            .key(bucket)
-            .key(key)
-            .arg(capacity)
-            .arg(milliseconds)
-            .arg(raw)
-            .invoke_async(&mut self.connection.clone())
-            .await?;
+        let added: i64 = crate::observability::trace_client_span("redis.add_bounded", async {
+            redis::Script::new(SCRIPT)
+                .key(bucket)
+                .key(key)
+                .arg(capacity)
+                .arg(milliseconds)
+                .arg(raw)
+                .invoke_async(&mut self.connection.clone())
+                .await
+        })
+        .await?;
         Ok(added == 1)
     }
 
@@ -168,14 +181,18 @@ return 1"#;
         // Same MULTI/EXEC GET+DEL transaction as RedisService.GetAndDelete. Do not
         // split the commands or retry after an uncertain network result: codes are single use.
         // https://docs.rs/redis/1.8.3/redis/struct.Pipeline.html#method.atomic
-        let (raw,): (Option<String>,) = redis::pipe()
-            .atomic()
-            .cmd("GET")
-            .arg(key)
-            .cmd("DEL")
-            .arg(key)
-            .ignore()
-            .query_async(&mut self.connection.clone())
+        let (raw,): (Option<String>,) =
+            crate::observability::trace_client_span("redis.consume", async {
+                redis::pipe()
+                    .atomic()
+                    .cmd("GET")
+                    .arg(key)
+                    .cmd("DEL")
+                    .arg(key)
+                    .ignore()
+                    .query_async(&mut self.connection.clone())
+                    .await
+            })
             .await?;
         raw.as_deref()
             .map(redis_codec::decode)

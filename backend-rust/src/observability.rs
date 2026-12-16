@@ -406,9 +406,26 @@ pub async fn trace_span<F, T>(name: &str, fut: F) -> T
 where
     F: Future<Output = T>,
 {
+    trace_with_kind(name, SpanKind::Internal, fut).await
+}
+
+pub async fn trace_client_span<F, T>(name: &str, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    trace_with_kind(name, SpanKind::Client, fut).await
+}
+
+async fn trace_with_kind<F, T>(name: &str, kind: SpanKind, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
     let Ok(parent) = CURRENT_TRACE.try_with(Clone::clone) else {
         return fut.await;
     };
+    if !parent.sampled || parent.exporter.is_none() {
+        return fut.await;
+    }
     let span_id = random_hex::<8>();
     let child = TraceContext {
         trace_id: parent.trace_id.clone(),
@@ -422,9 +439,43 @@ where
     let started = Instant::now();
     let output = CURRENT_TRACE.scope(child, fut).await;
     let end_system = start_system + started.elapsed();
-    if parent.sampled
-        && let Some(exporter) = parent.exporter
-    {
+    if let Some(exporter) = parent.exporter {
+        exporter.record(CloudSpan {
+            trace_id: parent.trace_id,
+            span_id,
+            parent_span_id: Some(parent.span_id),
+            same_process_as_parent: Some(true),
+            display_name: name.to_owned(),
+            start_time: start_system,
+            end_time: end_system,
+            kind,
+            status_code: Some(0),
+            http_method: None,
+            http_path: None,
+            http_status_code: None,
+            service_name: parent.service_name,
+            correlation_id: None,
+        });
+    }
+    output
+}
+
+pub fn trace_sync<F, T>(name: &str, f: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    let Ok(parent) = CURRENT_TRACE.try_with(Clone::clone) else {
+        return f();
+    };
+    if !parent.sampled || parent.exporter.is_none() {
+        return f();
+    }
+    let span_id = random_hex::<8>();
+    let start_system = SystemTime::now();
+    let started = Instant::now();
+    let output = f();
+    let end_system = start_system + started.elapsed();
+    if let Some(exporter) = parent.exporter {
         exporter.record(CloudSpan {
             trace_id: parent.trace_id,
             span_id,

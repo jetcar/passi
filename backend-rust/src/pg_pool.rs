@@ -46,12 +46,14 @@ impl DbPool {
 
     /// Acquire an exclusive connection. The guard returns it to the pool on drop.
     pub(crate) async fn lock(&self) -> DbGuard {
-        let permit = self
-            .permits
-            .clone()
-            .acquire_owned()
-            .await
-            .expect("pool semaphore closed");
+        let permit = crate::observability::trace_span("pg.pool.acquire", async {
+            self.permits
+                .clone()
+                .acquire_owned()
+                .await
+                .expect("pool semaphore closed")
+        })
+        .await;
         let client = self
             .clients
             .lock()
@@ -66,7 +68,9 @@ impl DbPool {
             _permit: permit,
         };
         if guard.is_closed()
-            && let Some(client) = reconnect(&self.config).await
+            && let Some(client) =
+                crate::observability::trace_client_span("pg.reconnect", reconnect(&self.config))
+                    .await
         {
             guard.client = Some(client);
         }
@@ -81,7 +85,9 @@ impl DbPool {
     where
         T: ?Sized + ToStatement,
     {
-        self.lock().await.query_opt(statement, params).await
+        let client = self.lock().await;
+        crate::observability::trace_client_span("pg.query_opt", client.query_opt(statement, params))
+            .await
     }
 
     pub(crate) async fn query_one<T>(
@@ -92,7 +98,9 @@ impl DbPool {
     where
         T: ?Sized + ToStatement,
     {
-        self.lock().await.query_one(statement, params).await
+        let client = self.lock().await;
+        crate::observability::trace_client_span("pg.query_one", client.query_one(statement, params))
+            .await
     }
 
     pub(crate) async fn execute<T>(
@@ -103,7 +111,9 @@ impl DbPool {
     where
         T: ?Sized + ToStatement,
     {
-        self.lock().await.execute(statement, params).await
+        let client = self.lock().await;
+        crate::observability::trace_client_span("pg.execute", client.execute(statement, params))
+            .await
     }
 }
 
@@ -221,7 +231,8 @@ impl ReconnectingClient {
     where
         T: ?Sized + ToStatement,
     {
-        self.read().await.query(statement, params).await
+        let client = self.read().await;
+        crate::observability::trace_client_span("pg.query", client.query(statement, params)).await
     }
     pub async fn query_opt<T>(
         &self,
@@ -231,7 +242,9 @@ impl ReconnectingClient {
     where
         T: ?Sized + ToStatement,
     {
-        self.read().await.query_opt(statement, params).await
+        let client = self.read().await;
+        crate::observability::trace_client_span("pg.query_opt", client.query_opt(statement, params))
+            .await
     }
     pub async fn query_one<T>(
         &self,
@@ -241,7 +254,9 @@ impl ReconnectingClient {
     where
         T: ?Sized + ToStatement,
     {
-        self.read().await.query_one(statement, params).await
+        let client = self.read().await;
+        crate::observability::trace_client_span("pg.query_one", client.query_one(statement, params))
+            .await
     }
     pub async fn execute<T>(
         &self,
@@ -251,6 +266,8 @@ impl ReconnectingClient {
     where
         T: ?Sized + ToStatement,
     {
-        self.read().await.execute(statement, params).await
+        let client = self.read().await;
+        crate::observability::trace_client_span("pg.execute", client.execute(statement, params))
+            .await
     }
 }

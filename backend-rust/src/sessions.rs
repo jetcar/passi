@@ -253,6 +253,21 @@ impl<'a> SessionsRepository<'a> {
         Ok(())
     }
 
+    pub async fn cache_active_for_devices(
+        &self,
+        device_ids: &[&str],
+        session_guid: Uuid,
+    ) -> Result<(), SessionError> {
+        for device_id in device_ids {
+            if !device_id.is_empty() {
+                self.redis
+                    .put(&active_device_key(device_id), &session_guid, self.timeout)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn get_active(
         &self,
         device_id: &str,
@@ -266,6 +281,15 @@ impl<'a> SessionsRepository<'a> {
         device_id: Option<&str>,
         cutoff: DateTime<Utc>,
     ) -> Result<Option<SessionTempRecord>, SessionError> {
+        // Fast path: check Redis device -> session index before touching PostgreSQL.
+        if let Some(id) = device_id.filter(|v| !v.is_empty())
+            && let Ok(Some(guid)) = self.redis.get::<Uuid>(&active_device_key(id)).await
+            && let Ok(Some(session)) = self.redis.get::<SessionTempRecord>(&session_key(guid)).await
+            && !matches!(session.status, Some(1 | 2))
+            && session.expiration_time >= cutoff
+        {
+            return Ok(Some(session));
+        }
         let row=self.postgres.client().query_opt(
             r#"SELECT s."Guid" FROM "Sessions" s WHERE (s."Status" IS NULL OR s."Status" NOT IN (1,2)) AND s."ExpirationTime">=$2 AND EXISTS (SELECT 1 FROM "UserDevices" l JOIN "Devices" d ON d."Id"=l."DeviceId" WHERE l."UserId"=s."UserId" AND d."DeviceId" IS NOT DISTINCT FROM $1) ORDER BY s."CreationTime" DESC,s."Guid" DESC LIMIT 1"#,
             &[&device_id,&cutoff]).await?;
@@ -342,6 +366,10 @@ impl<'a> SessionsRepository<'a> {
                 private_certificate:r.try_get("PrivateCert")?,parent_id:r.try_get("ParentCertId")?,parent_signature:r.try_get("ParentCertSignature")?,audit:audit(&r)?,
             })).transpose()
     }
+}
+
+fn active_device_key(device_id: &str) -> String {
+    format!("passi_webapi.ActiveDeviceSession.{device_id}")
 }
 
 fn session_row(row: &Row) -> Result<Session, tokio_postgres::Error> {

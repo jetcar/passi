@@ -170,6 +170,13 @@ async fn start(
         }),
     )
     .await?;
+    let device_ids: Vec<&str> = registered
+        .iter()
+        .filter_map(|d| d.identifier.as_deref().filter(|id| !blank(id)))
+        .collect();
+    let _ = repository
+        .cache_active_for_devices(&device_ids, session.guid)
+        .await;
     let host = input.return_url.as_deref().map(return_host);
     let api_base_url = match &target {
         NotificationTarget::Contract(_) => "https://contract.example/passiapi",

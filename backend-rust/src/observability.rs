@@ -1,6 +1,7 @@
 //! Structured request logs, distributed trace context propagation, Cloud Trace spans,
 //! and minimal production metrics.
 use crate::cloud_trace::{CloudSpan, SpanKind, TraceExporter};
+use crate::os_rng::OsRng;
 use axum::{
     Router,
     extract::Request,
@@ -8,7 +9,6 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use crate::os_rng::OsRng;
 use serde_json::{Value, json};
 use std::{
     future::Future,
@@ -305,6 +305,7 @@ async fn run_request_with_context(
             http_status_code: Some(status),
             service_name: ctx.service_name,
             correlation_id: (!correlation.is_empty()).then_some(correlation),
+            db_statement: None,
         });
     }
     response
@@ -406,17 +407,78 @@ pub async fn trace_span<F, T>(name: &str, fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    trace_with_kind(name, SpanKind::Internal, fut).await
+    trace_with_kind(name, SpanKind::Internal, None, fut).await
 }
 
 pub async fn trace_client_span<F, T>(name: &str, fut: F) -> T
 where
     F: Future<Output = T>,
 {
-    trace_with_kind(name, SpanKind::Client, fut).await
+    trace_with_kind(name, SpanKind::Client, None, fut).await
 }
 
-async fn trace_with_kind<F, T>(name: &str, kind: SpanKind, fut: F) -> T
+pub async fn trace_db_span<F, T>(op: &str, sql: Option<&str>, fut: F) -> T
+where
+    F: Future<Output = T>,
+{
+    let Ok(parent) = CURRENT_TRACE.try_with(Clone::clone) else {
+        return fut.await;
+    };
+    if !parent.sampled || parent.exporter.is_none() {
+        return fut.await;
+    }
+    let (display_name, statement) = summarize_sql_span(op, sql);
+    trace_with_kind(&display_name, SpanKind::Client, statement, fut).await
+}
+
+fn summarize_sql_span(op: &str, sql: Option<&str>) -> (String, Option<String>) {
+    let Some(raw) = sql else {
+        return (op.to_owned(), None);
+    };
+    let normalized = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return (op.to_owned(), None);
+    }
+    let tokens: Vec<&str> = normalized.split_whitespace().collect();
+    let verb = tokens.first().map(|t| t.to_ascii_uppercase());
+    let table = match verb.as_deref() {
+        Some("SELECT") => tokens
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("FROM"))
+            .and_then(|idx| tokens.get(idx + 1).copied()),
+        Some("INSERT") => tokens
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("INTO"))
+            .and_then(|idx| tokens.get(idx + 1).copied()),
+        Some("UPDATE") => tokens.get(1).copied(),
+        Some("DELETE") => tokens
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("FROM"))
+            .and_then(|idx| tokens.get(idx + 1).copied()),
+        _ => None,
+    }
+    .map(|t| {
+        t.split('(')
+            .next()
+            .unwrap_or("")
+            .trim_matches(|c: char| matches!(c, '"' | '(' | ')' | ';' | ','))
+    })
+    .filter(|t| !t.is_empty());
+
+    let display = match (verb.as_deref(), table) {
+        (Some(v), Some(tbl)) => format!("{op} {v} {tbl}"),
+        (Some(v), None) => format!("{op} {v}"),
+        _ => op.to_owned(),
+    };
+    (display, Some(normalized))
+}
+
+async fn trace_with_kind<F, T>(
+    name: &str,
+    kind: SpanKind,
+    db_statement: Option<String>,
+    fut: F,
+) -> T
 where
     F: Future<Output = T>,
 {
@@ -455,6 +517,7 @@ where
             http_status_code: None,
             service_name: parent.service_name,
             correlation_id: None,
+            db_statement,
         });
     }
     output
@@ -491,6 +554,7 @@ where
             http_status_code: None,
             service_name: parent.service_name,
             correlation_id: None,
+            db_statement: None,
         });
     }
     output
@@ -562,6 +626,7 @@ pub async fn send_traced(
             http_status_code: http_status,
             service_name: ctx.service_name,
             correlation_id: None,
+            db_statement: None,
         });
     }
     result
@@ -790,5 +855,34 @@ mod tests {
             200,
             4
         ));
+    }
+
+    #[test]
+    fn summarize_sql_span_extracts_verb_table_and_normalizes_statement() {
+        let (name, stmt) = summarize_sql_span(
+            "pg.query_opt",
+            Some("SELECT u.\"Id\"\n  FROM \"Users\" u\n  WHERE u.\"EmailHash\"=$1 LIMIT 1"),
+        );
+        assert_eq!(name, "pg.query_opt SELECT Users");
+        assert_eq!(
+            stmt.as_deref(),
+            Some("SELECT u.\"Id\" FROM \"Users\" u WHERE u.\"EmailHash\"=$1 LIMIT 1")
+        );
+
+        let (ins, _) = summarize_sql_span(
+            "pg.query_one",
+            Some("INSERT INTO \"Sessions\"(\"Guid\") VALUES ($1)"),
+        );
+        assert_eq!(ins, "pg.query_one INSERT Sessions");
+
+        let (upd, _) = summarize_sql_span(
+            "pg.execute",
+            Some("UPDATE \"Sessions\" SET \"Status\"=$1 WHERE \"Guid\"=$2"),
+        );
+        assert_eq!(upd, "pg.execute UPDATE Sessions");
+
+        let (none_name, none_stmt) = summarize_sql_span("pg.query", None);
+        assert_eq!(none_name, "pg.query");
+        assert_eq!(none_stmt, None);
     }
 }

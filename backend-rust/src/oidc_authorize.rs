@@ -2,12 +2,12 @@
 //! Matches `OpenIDC/Controllers/ApiController.cs` and `OpenIDC/Services/LoginStartTokenService.cs`.
 
 use crate::oidc_check::CheckBackend;
+use crate::os_rng::OsRng;
 use axum::{
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use crate::os_rng::OsRng;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};

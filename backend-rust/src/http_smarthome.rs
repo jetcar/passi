@@ -1,4 +1,5 @@
 //! Isolated SmartHome HTTP capability: real TLS/JWT trust and PostgreSQL owner policy.
+use crate::os_rng::OsRng;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -9,7 +10,6 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Timelike, Utc};
-use crate::os_rng::OsRng;
 use rsa::{
     BoxedUint, Pkcs1v15Sign, RsaPublicKey,
     sha2::{Digest, Sha256},

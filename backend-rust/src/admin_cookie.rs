@@ -3,6 +3,7 @@
 //! Format references (dotnet/aspnetcore v10.0.0): KeyRingBasedDataProtector.cs,
 //! ManagedAuthenticatedEncryptor.cs, ManagedSP800_108_CTR_HMACSHA512.cs,
 //! TicketSerializer.cs and PropertiesSerializer.cs.
+use crate::os_rng::OsRng;
 use aes::Aes256;
 use base64::{
     Engine as _,
@@ -11,7 +12,6 @@ use base64::{
 use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
 use chrono::{DateTime, Datelike, Utc};
 use hmac::{Hmac, KeyInit, Mac};
-use crate::os_rng::OsRng;
 use sha2::{Sha256, Sha512};
 use std::{
     collections::BTreeMap,

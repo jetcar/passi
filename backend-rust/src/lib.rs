@@ -20,8 +20,6 @@ mod http_delete_device;
 mod http_devices;
 mod http_format;
 mod http_input;
-#[path = "mailler_smtp.rs"]
-pub(crate) mod smtp;
 pub mod http_mcp_discovery;
 pub mod http_mcp_read;
 pub mod http_news;
@@ -44,6 +42,8 @@ pub mod oidc_clients;
 mod oidc_dynamic;
 pub mod oidc_login;
 mod oidc_logout;
+#[path = "mailler_smtp.rs"]
+pub(crate) mod smtp;
 pub use oidc_logout::configured as oidc_logout_configured;
 pub mod observability;
 pub mod oidc_token;

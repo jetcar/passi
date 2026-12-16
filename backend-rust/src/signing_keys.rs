@@ -272,9 +272,9 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
+    use crate::os_rng::OsRng;
     use axum::{Json, Router, routing::get};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use crate::os_rng::OsRng;
     use rsa::{
         Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey,
         sha2::{Digest, Sha256},

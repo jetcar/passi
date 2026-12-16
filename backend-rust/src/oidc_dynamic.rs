@@ -1,5 +1,6 @@
 //! OIDC dynamic client registration with the production bounded Redis index.
 use crate::oidc_clients::dynamic_client_key;
+use crate::os_rng::OsRng;
 use crate::redis_store::RedisStore;
 use axum::{
     body::{Body, to_bytes},
@@ -8,7 +9,6 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{SecondsFormat, Utc};
-use crate::os_rng::OsRng;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

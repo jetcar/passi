@@ -1,4 +1,5 @@
 //! Reference-covered WebApp login lifecycle. Explicit isolated TLS dependencies only.
+use crate::os_rng::OsRng;
 use axum::{
     body::Body,
     http::{HeaderMap, StatusCode, header},
@@ -6,7 +7,6 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, Local, Utc};
-use crate::os_rng::OsRng;
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};

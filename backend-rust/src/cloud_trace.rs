@@ -48,6 +48,7 @@ pub struct CloudSpan {
     pub http_status_code: Option<u16>,
     pub service_name: String,
     pub correlation_id: Option<String>,
+    pub db_statement: Option<String>,
 }
 
 struct TokenBucket {
@@ -349,6 +350,12 @@ pub(crate) fn build_batch_payload(project_id: &str, spans: &[CloudSpan]) -> Valu
             {
                 attrs.insert("correlation_id".into(), str_attr(corr));
             }
+            if let Some(sql) = &span.db_statement
+                && !sql.is_empty()
+            {
+                attrs.insert("db.system".into(), str_attr("postgresql"));
+                attrs.insert("db.statement".into(), str_attr(sql));
+            }
 
             let mut entry = Map::new();
             entry.insert(
@@ -539,6 +546,7 @@ mod tests {
             http_status_code: Some(200),
             service_name: exporter.service_name().to_owned(),
             correlation_id: Some("corr-1".into()),
+            db_statement: None,
         }];
         worker.flush_batch(&mut batch).await;
         assert!(batch.is_empty());

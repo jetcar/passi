@@ -117,7 +117,7 @@ impl OidcState {
                 BoxedUint::from_be_slice_vartime(&n),
                 BoxedUint::from_be_slice_vartime(&e),
             )
-                .map_err(|_| "Invalid OIDC RSA key")?;
+            .map_err(|_| "Invalid OIDC RSA key")?;
             keys.push(TrustKey { id: jwk.kid, key });
         }
         Ok(Self {

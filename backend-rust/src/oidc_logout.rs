@@ -1,5 +1,6 @@
 //! Logout confirmation, explicitly restricted to the local contract host.
 //! Registered redirects use isolated stores; verified subject identities bind confirmation tokens.
+use crate::os_rng::OsRng;
 use axum::{
     extract::{DefaultBodyLimit, FromRequest, Multipart, Request},
     http::{Method, StatusCode, header},
@@ -8,7 +9,6 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, KeyInit, Mac};
 use http_body_util::BodyExt;
-use crate::os_rng::OsRng;
 use sha2::Sha256;
 
 const COOKIE: &str = "Passi.Logout.Antiforgery";

@@ -1,4 +1,5 @@
 //! Legacy deletion-code and confirmation actions, with isolated local delivery.
+use crate::os_rng::OsRng;
 use crate::{http_format, http_input, http_sessions::SessionHttpState};
 use axum::{
     body::Body,
@@ -6,7 +7,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use crate::os_rng::OsRng;
 use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor},

@@ -1390,7 +1390,10 @@ mod tests {
             Ok(SortDir::Desc)
         );
         assert!(SortDir::parse(Some("sideways"), UserSortField::Email).is_err());
-        assert!(managed_users_order_by(UserSortField::LastSession, SortDir::Desc).contains("NULLS LAST"));
+        assert!(
+            managed_users_order_by(UserSortField::LastSession, SortDir::Desc)
+                .contains("NULLS LAST")
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Start orchestration with an explicitly configured contract notification recorder.
 //! This is not a production Firebase transport. Store writes retain legacy ordering.
+use crate::os_rng::OsRng;
 use crate::{
     http_format, http_input,
     http_sessions::{SessionHttpState, return_host},
@@ -11,7 +12,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{Timelike, Utc};
-use crate::os_rng::OsRng;
 use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -107,7 +107,8 @@ async fn check_start_rate_limits(
             }
         }
     }
-    let burst_limit = rate_limit_setting("PASSI_START_EMAIL_BURST_LIMIT", DEFAULT_EMAIL_BURST_LIMIT);
+    let burst_limit =
+        rate_limit_setting("PASSI_START_EMAIL_BURST_LIMIT", DEFAULT_EMAIL_BURST_LIMIT);
     if burst_limit > 0 {
         let key = format!("passi_webapi.RateLimit.Start.EmailBurst.{email_key_hash}");
         if let Ok((false, retry)) = state
@@ -214,7 +215,10 @@ async fn start(
         return Ok(response);
     }
     let unknown_user_key = format!("passi_webapi.AuthStart.UnknownUser.{email_key_hash}");
-    if matches!(state.redis.get::<bool>(&unknown_user_key).await, Ok(Some(true))) {
+    if matches!(
+        state.redis.get::<bool>(&unknown_user_key).await,
+        Ok(Some(true))
+    ) {
         return decoy_start_response(state, &input, headers).await;
     }
     let client = state.postgres.client();

@@ -1,4 +1,5 @@
 //! Synthetic loopback-only Login bridge; production outbound remains disabled.
+use crate::os_rng::OsRng;
 use axum::{
     body::Bytes,
     http::{HeaderMap, StatusCode},
@@ -6,7 +7,6 @@ use axum::{
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_util::rt::TokioIo;
-use crate::os_rng::OsRng;
 use serde::{
     Deserialize, Deserializer,
     de::{Error as _, IgnoredAny, MapAccess, Visitor},

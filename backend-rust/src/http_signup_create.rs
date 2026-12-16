@@ -1,4 +1,5 @@
 //! Legacy signup, exposed only with the isolated local email recorder capability.
+use crate::os_rng::OsRng;
 use crate::{http_format, http_input::SignupCode, http_sessions::SessionHttpState};
 use axum::{
     body::Body,
@@ -6,7 +7,6 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::Utc;
-use crate::os_rng::OsRng;
 use std::{io::Write, path::PathBuf, sync::Arc};
 use uuid::Uuid;
 

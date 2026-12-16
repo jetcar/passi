@@ -1738,6 +1738,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires isolated PostgreSQL with SmartHome schedules schema"]
     async fn end_to_end_schedules_against_real_postgres() {
+        use crate::os_rng::OsRng;
         use axum::{
             Router,
             body::{Body, to_bytes},
@@ -1745,7 +1746,6 @@ mod tests {
             routing::get,
         };
         use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-        use crate::os_rng::OsRng;
         use rsa::{
             Pkcs1v15Sign, RsaPrivateKey,
             sha2::{Digest, Sha256},

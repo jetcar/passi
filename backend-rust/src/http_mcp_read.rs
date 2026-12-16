@@ -262,7 +262,7 @@ impl McpReadState {
                     BoxedUint::from_be_slice_vartime(&n),
                     BoxedUint::from_be_slice_vartime(&e),
                 )
-                    .map_err(|_| ())?,
+                .map_err(|_| ())?,
             });
         }
         if keys.len() > 32 {

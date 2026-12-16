@@ -284,7 +284,10 @@ impl<'a> SessionsRepository<'a> {
         // Fast path: check Redis device -> session index before touching PostgreSQL.
         if let Some(id) = device_id.filter(|v| !v.is_empty())
             && let Ok(Some(guid)) = self.redis.get::<Uuid>(&active_device_key(id)).await
-            && let Ok(Some(session)) = self.redis.get::<SessionTempRecord>(&session_key(guid)).await
+            && let Ok(Some(session)) = self
+                .redis
+                .get::<SessionTempRecord>(&session_key(guid))
+                .await
             && !matches!(session.status, Some(1 | 2))
             && session.expiration_time >= cutoff
         {

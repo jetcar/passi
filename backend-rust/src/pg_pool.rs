@@ -8,7 +8,29 @@ use tokio_postgres::{Config, Row, ToStatement, types::ToSql};
 
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_postgres::{Client, Error, NoTls};
+use tokio_postgres::{Client, Error, NoTls, Statement};
+
+pub trait TraceableStatement: ToStatement {
+    fn sql_text(&self) -> Option<&str>;
+}
+
+impl TraceableStatement for str {
+    fn sql_text(&self) -> Option<&str> {
+        Some(self)
+    }
+}
+
+impl TraceableStatement for String {
+    fn sql_text(&self) -> Option<&str> {
+        Some(self.as_str())
+    }
+}
+
+impl TraceableStatement for Statement {
+    fn sql_text(&self) -> Option<&str> {
+        None
+    }
+}
 
 pub(crate) fn pool_size() -> usize {
     std::env::var("PASSI_DB_POOL_SIZE")
@@ -83,11 +105,15 @@ impl DbPool {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.lock().await;
-        crate::observability::trace_client_span("pg.query_opt", client.query_opt(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.query_opt",
+            statement.sql_text(),
+            client.query_opt(statement, params),
+        )
+        .await
     }
 
     pub(crate) async fn query_one<T>(
@@ -96,11 +122,15 @@ impl DbPool {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.lock().await;
-        crate::observability::trace_client_span("pg.query_one", client.query_one(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.query_one",
+            statement.sql_text(),
+            client.query_one(statement, params),
+        )
+        .await
     }
 
     pub(crate) async fn execute<T>(
@@ -109,11 +139,15 @@ impl DbPool {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.lock().await;
-        crate::observability::trace_client_span("pg.execute", client.execute(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.execute",
+            statement.sql_text(),
+            client.execute(statement, params),
+        )
+        .await
     }
 }
 
@@ -229,10 +263,15 @@ impl ReconnectingClient {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Vec<Row>, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.read().await;
-        crate::observability::trace_client_span("pg.query", client.query(statement, params)).await
+        crate::observability::trace_db_span(
+            "pg.query",
+            statement.sql_text(),
+            client.query(statement, params),
+        )
+        .await
     }
     pub async fn query_opt<T>(
         &self,
@@ -240,11 +279,15 @@ impl ReconnectingClient {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Option<Row>, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.read().await;
-        crate::observability::trace_client_span("pg.query_opt", client.query_opt(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.query_opt",
+            statement.sql_text(),
+            client.query_opt(statement, params),
+        )
+        .await
     }
     pub async fn query_one<T>(
         &self,
@@ -252,11 +295,15 @@ impl ReconnectingClient {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<Row, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.read().await;
-        crate::observability::trace_client_span("pg.query_one", client.query_one(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.query_one",
+            statement.sql_text(),
+            client.query_one(statement, params),
+        )
+        .await
     }
     pub async fn execute<T>(
         &self,
@@ -264,10 +311,14 @@ impl ReconnectingClient {
         params: &[&(dyn ToSql + Sync)],
     ) -> Result<u64, Error>
     where
-        T: ?Sized + ToStatement,
+        T: ?Sized + TraceableStatement,
     {
         let client = self.read().await;
-        crate::observability::trace_client_span("pg.execute", client.execute(statement, params))
-            .await
+        crate::observability::trace_db_span(
+            "pg.execute",
+            statement.sql_text(),
+            client.execute(statement, params),
+        )
+        .await
     }
 }

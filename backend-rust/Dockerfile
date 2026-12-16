@@ -1,4 +1,4 @@
-FROM node:24-bookworm-slim AS webui
+FROM node:24-alpine AS webui
 
 WORKDIR /web/WebApp/vue-project
 COPY WebApp/vue-project/package.json ./
@@ -12,7 +12,9 @@ RUN npm install --no-audit --no-fund
 COPY OpenIDC/vue-project ./
 RUN npm run build
 
-FROM rust:1.98.1-bookworm AS build
+FROM rust:1.98.1-alpine AS build
+
+RUN apk add --no-cache musl-dev
 
 WORKDIR /src
 COPY backend-rust/Cargo.toml backend-rust/Cargo.lock ./
@@ -20,12 +22,13 @@ COPY backend-rust/vendor ./vendor
 COPY backend-rust/src ./src
 RUN cargo build --release --locked
 
-FROM debian:bookworm-slim
+FROM alpine:3.25
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1001 --create-home appuser
+ARG OS_PATCH_RUN_ID=local
+RUN echo "os-patch-run=${OS_PATCH_RUN_ID}" >/dev/null \
+    && apk upgrade --no-cache \
+    && apk add --no-cache ca-certificates curl \
+    && adduser -D -u 1001 appuser
 
 WORKDIR /app
 COPY --from=build /src/target/release/passi-backend /usr/local/bin/passi-backend

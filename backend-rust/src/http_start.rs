@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     body::Body,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use chrono::{Timelike, Utc};
@@ -31,7 +31,6 @@ enum NotificationTarget {
 struct Device {
     id: i64,
     identifier: Option<String>,
-    platform: Option<String>,
     token: Option<String>,
     link: Option<i64>,
 }
@@ -41,27 +40,134 @@ impl Device {
         Ok(Self {
             id: row.try_get("Id")?,
             identifier: row.try_get("DeviceId")?,
-            platform: row.try_get("Platform")?,
             token: row.try_get("NotificationToken")?,
             link,
         })
     }
+}
 
-    fn display(&self) -> String {
-        let identifier = self.identifier.as_deref().unwrap_or_default();
-        let units: Vec<_> = identifier.encode_utf16().collect();
-        let short = if units.len() <= 10 {
-            identifier.to_owned()
-        } else {
-            String::from_utf16_lossy(&units[..8])
-        };
-        let platform = self
-            .platform
-            .as_deref()
-            .filter(|v| !blank(v))
-            .unwrap_or("Registered device");
-        format!("{platform} ({short})")
+const DEFAULT_EMAIL_BURST_LIMIT: u32 = 3;
+const EMAIL_BURST_WINDOW: Duration = Duration::from_secs(10);
+const DEFAULT_EMAIL_WINDOW_LIMIT: u32 = 15;
+const EMAIL_LONG_WINDOW: Duration = Duration::from_secs(300);
+const DEFAULT_IP_LIMIT: u32 = 30;
+const IP_WINDOW: Duration = Duration::from_secs(60);
+const UNKNOWN_USER_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn rate_limit_setting(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(default)
+}
+
+fn client_ip_from_headers(headers: &HeaderMap) -> Option<String> {
+    // HAProxy `option forwardfor` appends the real TCP peer IP at the end of X-Forwarded-For.
+    // Reading the last entry prevents clients from spoofing the leading value.
+    for value in headers.get_all("x-forwarded-for").iter().rev() {
+        let Ok(text) = value.to_str() else { continue };
+        for candidate in text.rsplit(',') {
+            let trimmed = candidate.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+        }
     }
+    None
+}
+
+fn rate_limited_response(retry: Duration, headers: &HeaderMap) -> Response {
+    let retry_secs = retry.as_secs().max(1);
+    let mut response = http_format::json(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({"errors": "Too many login attempts. Please try again later."}),
+        headers,
+    );
+    if let Ok(value) = HeaderValue::from_str(&retry_secs.to_string()) {
+        response.headers_mut().insert(header::RETRY_AFTER, value);
+    }
+    response
+}
+
+async fn check_start_rate_limits(
+    state: &SessionHttpState,
+    email_key_hash: &str,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    if let Some(ip) = client_ip_from_headers(headers) {
+        let ip_limit = rate_limit_setting("PASSI_START_IP_LIMIT", DEFAULT_IP_LIMIT);
+        if ip_limit > 0 {
+            let key = format!("passi_webapi.RateLimit.Start.Ip.{ip}");
+            if let Ok((false, retry)) = state
+                .redis
+                .try_acquire_fixed_window(&key, ip_limit, IP_WINDOW)
+                .await
+            {
+                return Some(rate_limited_response(retry, headers));
+            }
+        }
+    }
+    let burst_limit = rate_limit_setting("PASSI_START_EMAIL_BURST_LIMIT", DEFAULT_EMAIL_BURST_LIMIT);
+    if burst_limit > 0 {
+        let key = format!("passi_webapi.RateLimit.Start.EmailBurst.{email_key_hash}");
+        if let Ok((false, retry)) = state
+            .redis
+            .try_acquire_fixed_window(&key, burst_limit, EMAIL_BURST_WINDOW)
+            .await
+        {
+            return Some(rate_limited_response(retry, headers));
+        }
+    }
+    let window_limit =
+        rate_limit_setting("PASSI_START_EMAIL_WINDOW_LIMIT", DEFAULT_EMAIL_WINDOW_LIMIT);
+    if window_limit > 0 {
+        let key = format!("passi_webapi.RateLimit.Start.EmailWindow.{email_key_hash}");
+        if let Ok((false, retry)) = state
+            .redis
+            .try_acquire_fixed_window(&key, window_limit, EMAIL_LONG_WINDOW)
+            .await
+        {
+            return Some(rate_limited_response(retry, headers));
+        }
+    }
+    None
+}
+
+async fn decoy_start_response(
+    state: &SessionHttpState,
+    input: &http_input::Start,
+    headers: &HeaderMap,
+) -> Result<Response, Error> {
+    let guid = Uuid::new_v4();
+    let now = Utc::now();
+    let expiration_time = now
+        .with_nanosecond(now.nanosecond() / 100 * 100)
+        .ok_or("Invalid timestamp")?
+        + chrono::Duration::from_std(state.timeout)?;
+    let record = crate::sessions::SessionTempRecord {
+        guid,
+        user_id: 0,
+        client_id: input.client_id.clone(),
+        random_string: input.random_string.clone(),
+        status: Some(0),
+        public_cert_thumbprint: None,
+        check_color: None,
+        check_number: input.check_number,
+        return_url: input.return_url.clone(),
+        expiration_time,
+        error_message: None,
+        email: None,
+        user_guid: Uuid::nil(),
+    };
+    let _ = state
+        .redis
+        .put(&crate::sessions::session_key(guid), &record, state.timeout)
+        .await;
+    Ok(http_format::json(
+        StatusCode::OK,
+        json!({"sessionId": guid, "registeredDevices": []}),
+        headers,
+    ))
 }
 
 fn blank(value: &str) -> bool {
@@ -103,10 +209,22 @@ async fn start(
         .username
         .as_deref()
         .ok_or("Missing validated username")?;
+    let email_key_hash = upper_hex(&Sha256::digest(username.to_ascii_lowercase().as_bytes()));
+    if let Some(response) = check_start_rate_limits(state, &email_key_hash, headers).await {
+        return Ok(response);
+    }
+    let unknown_user_key = format!("passi_webapi.AuthStart.UnknownUser.{email_key_hash}");
+    if matches!(state.redis.get::<bool>(&unknown_user_key).await, Ok(Some(true))) {
+        return decoy_start_response(state, &input, headers).await;
+    }
     let client = state.postgres.client();
     let user = client.query_opt(r#"SELECT u."Id",u."Guid",u."DeviceId",EXISTS(SELECT 1 FROM "Certificates" c WHERE c."UserId"=u."Id") AS certificates FROM "Users" u WHERE u."EmailHash"=$1 LIMIT 1"#, &[&username]).await?;
     let Some(user) = user else {
-        return Ok(http_format::text_error("username not found", headers));
+        let _ = state
+            .redis
+            .put(&unknown_user_key, &true, UNKNOWN_USER_CACHE_TTL)
+            .await;
+        return decoy_start_response(state, &input, headers).await;
     };
     let user_id: i64 = user.try_get("Id")?;
     let account_guid: Uuid = user.try_get("Guid")?;
@@ -145,10 +263,7 @@ async fn start(
         registered.push(device.clone());
     }
     if !user.try_get::<_, bool>("certificates")? || registered.is_empty() {
-        return Ok(http_format::text_error(
-            "No registered devices available for login approval",
-            headers,
-        ));
+        return decoy_start_response(state, &input, headers).await;
     }
     let color = match input.check_color {
         1 => "blue".to_owned(),
@@ -286,7 +401,7 @@ async fn start(
     }
     Ok(http_format::json(
         StatusCode::OK,
-        json!({"sessionId":session.guid,"registeredDevices":registered.iter().map(Device::display).collect::<Vec<_>>()}),
+        json!({"sessionId": session.guid, "registeredDevices": []}),
         headers,
     ))
 }
@@ -326,4 +441,44 @@ async fn mark_session_error(
     current.status = Some(3);
     current.error_message = Some(crate::firebase_push::truncate_error(&error));
     let _ = redis.put(&key, &current, timeout).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_ip_reads_last_forwarded_entry() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(client_ip_from_headers(&headers), None);
+
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 203.0.113.42"),
+        );
+        assert_eq!(
+            client_ip_from_headers(&headers).as_deref(),
+            Some("203.0.113.42")
+        );
+
+        headers.append("x-forwarded-for", HeaderValue::from_static("198.51.100.7"));
+        assert_eq!(
+            client_ip_from_headers(&headers).as_deref(),
+            Some("198.51.100.7")
+        );
+    }
+
+    #[test]
+    fn rate_limited_response_sets_429_and_retry_after() {
+        let headers = HeaderMap::new();
+        let response = rate_limited_response(Duration::from_secs(7), &headers);
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("7")
+        );
+    }
 }

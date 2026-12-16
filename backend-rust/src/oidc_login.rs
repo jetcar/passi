@@ -188,7 +188,9 @@ impl LoginBackend {
                 .ok()
                 .and_then(Result::ok);
             if result.as_ref().is_some_and(|(status, _)| {
-                status.is_success() || *status == StatusCode::BAD_REQUEST
+                status.is_success()
+                    || *status == StatusCode::BAD_REQUEST
+                    || *status == StatusCode::TOO_MANY_REQUESTS
             }) {
                 break;
             }
@@ -211,8 +213,13 @@ impl LoginBackend {
                     headers,
                 );
             }
+            let out_status = if status == StatusCode::TOO_MANY_REQUESTS {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::BAD_REQUEST
+            };
             return crate::http_format::json(
-                StatusCode::BAD_REQUEST,
+                out_status,
                 json!({"errors":error_message(&body)}),
                 headers,
             );

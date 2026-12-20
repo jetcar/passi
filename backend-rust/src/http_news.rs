@@ -1147,9 +1147,19 @@ async fn dispatch_webapp_api(
                     )),
                 )
                 .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
-        } else if let Some(token) = context.saved_access_token(request.headers()) {
-            bff.forward(&token, request.headers(), Method::GET, "")
-                .await
+        } else if let Some(mut session) = resolve_bff_token(state, request.headers()).await {
+            let mut resp = bff
+                .forward(&session.access_token, request.headers(), Method::GET, "")
+                .await;
+            if resp.status() == StatusCode::UNAUTHORIZED
+                && refresh_bff_token_on_401(state, request.headers(), &mut session).await
+            {
+                resp = bff
+                    .forward(&session.access_token, request.headers(), Method::GET, "")
+                    .await;
+            }
+            attach_set_cookies(&mut resp, &session.set_cookies);
+            resp
         } else {
             admin_denial_for(request.uri(), request.headers(), None).unwrap()
         };
@@ -2509,6 +2519,65 @@ fn smart_home_bff_route(
     Err(StatusCode::NOT_FOUND)
 }
 
+struct BffTokenSession {
+    access_token: String,
+    set_cookies: Vec<axum::http::HeaderValue>,
+    refreshed: bool,
+}
+
+async fn resolve_bff_token(state: &NewsState, headers: &HeaderMap) -> Option<BffTokenSession> {
+    let context = state.context.as_ref()?;
+    let ticket = context.saved_auth_ticket(headers)?;
+    if crate::web_login::access_token_needs_refresh(&ticket.access_token, Utc::now().timestamp())
+        && let Some(login) = state.web_login.as_ref()
+        && let Some((access_token, set_cookies)) =
+            login.refresh_session(headers, context, &ticket).await
+    {
+        return Some(BffTokenSession {
+            access_token,
+            set_cookies,
+            refreshed: true,
+        });
+    }
+    Some(BffTokenSession {
+        access_token: ticket.access_token,
+        set_cookies: Vec::new(),
+        refreshed: false,
+    })
+}
+
+async fn refresh_bff_token_on_401(
+    state: &NewsState,
+    headers: &HeaderMap,
+    session: &mut BffTokenSession,
+) -> bool {
+    if session.refreshed {
+        return false;
+    }
+    let (Some(context), Some(login)) = (state.context.as_ref(), state.web_login.as_ref()) else {
+        return false;
+    };
+    let Some(ticket) = context.saved_auth_ticket(headers) else {
+        return false;
+    };
+    let Some((access_token, set_cookies)) = login.refresh_session(headers, context, &ticket).await
+    else {
+        return false;
+    };
+    session.access_token = access_token;
+    session.set_cookies = set_cookies;
+    session.refreshed = true;
+    true
+}
+
+fn attach_set_cookies(response: &mut Response, set_cookies: &[axum::http::HeaderValue]) {
+    for value in set_cookies {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, value.clone());
+    }
+}
+
 async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response {
     let write = request.method() == Method::POST;
     let (relative, bind_json, body_limit, csrf_endpoint) =
@@ -2519,7 +2588,7 @@ async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response
     let (parts, body) = request.into_parts();
     let headers = &parts.headers;
     let context = state.context.as_ref().unwrap();
-    let access = context.saved_access_token(headers);
+    let mut token_session = resolve_bff_token(state, headers).await;
     let mut body = Some(body);
     let media = headers
         .get(header::CONTENT_TYPE)
@@ -2623,18 +2692,40 @@ async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response
     } else {
         None
     };
-    let mut response = if let Some(access) = access {
-        let result = state
+    let mut response = if let Some(session) = token_session.as_mut() {
+        let mut result = state
             .smart_home_bff
             .as_ref()
             .unwrap()
-            .send(parts.method, &relative, &access, payload.as_deref())
+            .send(
+                parts.method.clone(),
+                &relative,
+                &session.access_token,
+                payload.as_deref(),
+            )
             .await;
+        if matches!(result, Ok((StatusCode::UNAUTHORIZED, _)))
+            && refresh_bff_token_on_401(state, headers, session).await
+        {
+            result = state
+                .smart_home_bff
+                .as_ref()
+                .unwrap()
+                .send(
+                    parts.method,
+                    &relative,
+                    &session.access_token,
+                    payload.as_deref(),
+                )
+                .await;
+        }
         match result {
             Ok((StatusCode::OK, _)) if csrf_endpoint => {
-                return context
+                let mut resp = context
                     .smart_home_response(headers)
                     .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR));
+                attach_set_cookies(&mut resp, &session.set_cookies);
+                return resp;
             }
             Ok((status, bytes)) if !status.is_redirection() => {
                 // HttpContent.ReadAsStringAsync, not the legacy RestSharp decoder.
@@ -2652,13 +2743,18 @@ async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response
                 response
                     .headers_mut()
                     .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+                attach_set_cookies(&mut response, &session.set_cookies);
                 response
             }
-            _ => crate::http_format::json(
-                StatusCode::BAD_GATEWAY,
-                json!({"error":"home_service_unavailable"}),
-                headers,
-            ),
+            _ => {
+                let mut response = crate::http_format::json(
+                    StatusCode::BAD_GATEWAY,
+                    json!({"error":"home_service_unavailable"}),
+                    headers,
+                );
+                attach_set_cookies(&mut response, &session.set_cookies);
+                response
+            }
         }
     } else {
         admin_denial_for(&parts.uri, headers, None).unwrap()
@@ -2681,7 +2777,7 @@ async fn write_oauth_client(
     let (parts, body) = request.into_parts();
     let headers = &parts.headers;
     let context = state.context.as_ref().unwrap();
-    let access_token = context.saved_access_token(headers);
+    let mut token_session = resolve_bff_token(state, headers).await;
     let values: Vec<_> = headers
         .get_all("RequestVerificationToken")
         .iter()
@@ -2788,7 +2884,7 @@ async fn write_oauth_client(
     if update_id.is_some_and(|id| id.trim().is_empty()) {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    let Some(access_token) = access_token else {
+    let Some(mut session) = token_session else {
         return admin_denial_for(&parts.uri, headers, None).unwrap();
     };
     const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -2803,12 +2899,36 @@ async fn write_oauth_client(
         ),
         None => (Method::POST, String::new()),
     };
-    state
+    let mut resp = state
         .oauth_bff
         .as_ref()
         .unwrap()
-        .forward_body(&access_token, headers, method, &path, Some(raw.get()))
-        .await
+        .forward_body(
+            &session.access_token,
+            headers,
+            method.clone(),
+            &path,
+            Some(raw.get()),
+        )
+        .await;
+    if resp.status() == StatusCode::UNAUTHORIZED
+        && refresh_bff_token_on_401(state, headers, &mut session).await
+    {
+        resp = state
+            .oauth_bff
+            .as_ref()
+            .unwrap()
+            .forward_body(
+                &session.access_token,
+                headers,
+                method,
+                &path,
+                Some(raw.get()),
+            )
+            .await;
+    }
+    attach_set_cookies(&mut resp, &session.set_cookies);
+    resp
 }
 
 async fn bodyless_oauth_client(
@@ -2826,7 +2946,7 @@ async fn bodyless_oauth_client(
         .collect();
     let header_token = (!header_values.is_empty()).then(|| header_values.join(","));
     let context = state.context.as_ref().unwrap();
-    let access_token = context.saved_access_token(headers);
+    let mut token_session = resolve_bff_token(state, headers).await;
     if header_token
         .as_ref()
         .is_some_and(|token| !context.validate(headers, token))
@@ -2875,7 +2995,7 @@ async fn bodyless_oauth_client(
     if client_id.trim().is_empty() {
         return empty(StatusCode::INTERNAL_SERVER_ERROR);
     }
-    let Some(access_token) = access_token else {
+    let Some(mut session) = token_session else {
         return admin_denial_for(&parts.uri, headers, None).unwrap();
     };
     const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
@@ -2884,25 +3004,34 @@ async fn bodyless_oauth_client(
         .remove(b'_')
         .remove(b'~');
     let escaped = percent_encoding::utf8_percent_encode(client_id, COMPONENT);
-    state
+    let method = if deletion {
+        Method::DELETE
+    } else {
+        Method::POST
+    };
+    let path = if deletion {
+        format!("/{escaped}")
+    } else {
+        format!("/{escaped}/secret")
+    };
+    let mut resp = state
         .oauth_bff
         .as_ref()
         .unwrap()
-        .forward(
-            &access_token,
-            headers,
-            if deletion {
-                Method::DELETE
-            } else {
-                Method::POST
-            },
-            &if deletion {
-                format!("/{escaped}")
-            } else {
-                format!("/{escaped}/secret")
-            },
-        )
-        .await
+        .forward(&session.access_token, headers, method.clone(), &path)
+        .await;
+    if resp.status() == StatusCode::UNAUTHORIZED
+        && refresh_bff_token_on_401(state, headers, &mut session).await
+    {
+        resp = state
+            .oauth_bff
+            .as_ref()
+            .unwrap()
+            .forward(&session.access_token, headers, method, &path)
+            .await;
+    }
+    attach_set_cookies(&mut resp, &session.set_cookies);
+    resp
 }
 async fn admin_delete(state: &NewsState, request: Request, slug: &str) -> Response {
     let (parts, body) = request.into_parts();

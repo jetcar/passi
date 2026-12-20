@@ -42,6 +42,12 @@ enum CsrfResponseShape {
     SmartHome,
     BoardGames,
 }
+pub(crate) struct SavedAuthTicket {
+    pub(crate) claims: Vec<(String, String)>,
+    pub(crate) properties: std::collections::BTreeMap<String, String>,
+    pub(crate) access_token: String,
+    pub(crate) refresh_token: Option<String>,
+}
 pub(crate) struct NewsContext {
     keys: Arc<KeyRing>,
     csrf_name: String,
@@ -57,18 +63,34 @@ impl NewsContext {
         self.keys.current().issue_web_cookie(claims, properties)
     }
     /// Saved authentication tokens belong to the authenticated ticket, not request headers.
-    pub(crate) fn saved_access_token(&self, headers: &HeaderMap) -> Option<String> {
+    pub(crate) fn saved_auth_ticket(&self, headers: &HeaderMap) -> Option<SavedAuthTicket> {
         let keys = self.keys.current();
         let ticket = cookie_auth(&keys, headers)?;
-        ticket
+        let identity = ticket
             .identities
-            .first()
+            .into_iter()
+            .next()
             .filter(|i| !i.authentication_type.is_empty())?;
-        ticket
+        let access_token = ticket
             .properties
             .get(".Token.access_token")
             .filter(|v| !v.is_empty())
-            .cloned()
+            .cloned()?;
+        let refresh_token = ticket
+            .properties
+            .get(".Token.refresh_token")
+            .filter(|v| !v.is_empty())
+            .cloned();
+        Some(SavedAuthTicket {
+            claims: identity.claims,
+            properties: ticket.properties,
+            access_token,
+            refresh_token,
+        })
+    }
+    pub(crate) fn saved_access_token(&self, headers: &HeaderMap) -> Option<String> {
+        self.saved_auth_ticket(headers)
+            .map(|ticket| ticket.access_token)
     }
     /// WebApp ApiController projects only User.Identity, not all principal identities.
     pub(crate) fn user_identity(&self, headers: &HeaderMap) -> (bool, Vec<(String, String)>) {

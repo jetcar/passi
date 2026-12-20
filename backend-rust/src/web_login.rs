@@ -2,7 +2,7 @@
 use crate::os_rng::OsRng;
 use axum::{
     body::Body,
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -14,7 +14,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -22,6 +22,9 @@ const NAME: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name";
 const EMAIL: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress";
 const SUBJECT: &str = "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier";
 const PRODUCTION_SESSION_SECONDS: i64 = 30 * 86_400;
+const ACCESS_TOKEN_REFRESH_LEEWAY_SECS: i64 = 60;
+const REFRESH_CACHE_TTL: Duration = Duration::from_secs(15);
+const REFRESH_CACHE_MAX_ENTRIES: usize = 1024;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Config {
@@ -48,12 +51,24 @@ struct Pending {
     return_url: String,
     expires: Instant,
 }
+#[derive(Clone)]
+struct RefreshedTokens {
+    access_token: String,
+    refresh_token: Option<String>,
+    id_token: Option<String>,
+    cached_at: Instant,
+}
+enum RefreshSlot {
+    InFlight(Arc<tokio::sync::Notify>),
+    Done(RefreshedTokens),
+}
 pub(crate) struct WebLogin {
     origin: url::Url,
     client_id: String,
     client: reqwest::Client,
     pending: Mutex<HashMap<String, Pending>>,
     token_endpoint: Mutex<Option<url::Url>>,
+    refresh_slots: tokio::sync::Mutex<HashMap<String, RefreshSlot>>,
     tls_material: Option<(PathBuf, PathBuf)>,
     trusted_forwarded_proto: bool,
     session_lifetime_seconds: Option<i64>,
@@ -134,6 +149,7 @@ impl WebLogin {
             client,
             pending: Mutex::new(HashMap::new()),
             token_endpoint: Mutex::new(None),
+            refresh_slots: tokio::sync::Mutex::new(HashMap::new()),
             tls_material: Some((certificate, private_key)),
             trusted_forwarded_proto: false,
             session_lifetime_seconds: None,
@@ -180,6 +196,7 @@ impl WebLogin {
             client,
             pending: Mutex::new(HashMap::new()),
             token_endpoint: Mutex::new(None),
+            refresh_slots: tokio::sync::Mutex::new(HashMap::new()),
             tls_material: None,
             trusted_forwarded_proto: config.trusted_forwarded_proto,
             session_lifetime_seconds: Some(PRODUCTION_SESSION_SECONDS),
@@ -195,6 +212,173 @@ impl WebLogin {
                     .get("x-forwarded-proto")
                     .and_then(|value| value.to_str().ok())
                     .is_some_and(|value| value.eq_ignore_ascii_case("https")))
+    }
+
+    pub(crate) async fn refresh_session(
+        &self,
+        headers: &HeaderMap,
+        context: &crate::news_context::NewsContext,
+        ticket: &crate::news_context::SavedAuthTicket,
+    ) -> Option<(String, Vec<HeaderValue>)> {
+        let old_refresh = ticket.refresh_token.as_deref().filter(|v| !v.is_empty())?;
+        let tokens = self.exchange_refresh_token_coalesced(old_refresh).await?;
+        let now = Utc::now();
+        let lifetime_seconds = self
+            .session_lifetime_seconds
+            .unwrap_or(PRODUCTION_SESSION_SECONDS);
+        let expires = now.checked_add_signed(chrono::Duration::seconds(lifetime_seconds))?;
+        let rfc = |date: DateTime<Utc>| date.format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+
+        let mut claims = ticket.claims.clone();
+        replace_claim(&mut claims, "access_token", &tokens.access_token);
+        if let Some(id_token) = &tokens.id_token {
+            replace_claim(&mut claims, "id_token", id_token);
+        }
+        if let Some(refresh_token) = &tokens.refresh_token {
+            replace_claim(&mut claims, "refresh_token", refresh_token);
+        }
+
+        let mut properties = ticket.properties.clone();
+        properties.insert(".expires".into(), rfc(expires));
+        properties.insert(".Token.access_token".into(), tokens.access_token.clone());
+        if let Some(id_token) = &tokens.id_token {
+            properties.insert(".Token.id_token".into(), id_token.clone());
+        }
+        if let Some(refresh_token) = &tokens.refresh_token {
+            properties.insert(".Token.refresh_token".into(), refresh_token.clone());
+        }
+
+        let cookie = context.issue_web_cookie(claims, properties)?;
+        let request_cookie = |key: &str| {
+            headers
+                .get_all(header::COOKIE)
+                .iter()
+                .filter_map(|value| value.to_str().ok())
+                .flat_map(|value| value.split(';'))
+                .filter_map(|value| value.trim().split_once('='))
+                .rfind(|(name, _)| name.eq_ignore_ascii_case(key))
+                .map(|(_, value)| value.trim_matches('"'))
+        };
+        let old_chunks = request_cookie(".AspNetCore.Cookies")
+            .and_then(|value| value.strip_prefix("chunks-"))
+            .filter(|value| !value.is_empty() && value.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let mut set_cookies = Vec::new();
+        for header_line in crate::admin_cookie::auth_cookie_headers(
+            &cookie,
+            Some(expires),
+            "; path=/; secure; samesite=lax; httponly",
+            old_chunks,
+            |key| request_cookie(key).is_some_and(|value| !value.is_empty()),
+        ) {
+            if let Ok(value) = HeaderValue::from_str(&header_line) {
+                set_cookies.push(value);
+            }
+        }
+        Some((tokens.access_token, set_cookies))
+    }
+
+    async fn exchange_refresh_token_coalesced(
+        &self,
+        refresh_token: &str,
+    ) -> Option<RefreshedTokens> {
+        let key: String = Sha256::digest(refresh_token.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        loop {
+            let notify_waiter = {
+                let mut slots = self.refresh_slots.lock().await;
+                let now = Instant::now();
+                slots.retain(|_, slot| match slot {
+                    RefreshSlot::InFlight(_) => true,
+                    RefreshSlot::Done(done) => {
+                        now.saturating_duration_since(done.cached_at) < REFRESH_CACHE_TTL
+                    }
+                });
+                match slots.get(&key) {
+                    Some(RefreshSlot::Done(done)) => return Some(done.clone()),
+                    Some(RefreshSlot::InFlight(notify)) => Some(Arc::clone(notify)),
+                    None => {
+                        if slots.len() >= REFRESH_CACHE_MAX_ENTRIES {
+                            slots.retain(|_, slot| matches!(slot, RefreshSlot::InFlight(_)));
+                        }
+                        let notify = Arc::new(tokio::sync::Notify::new());
+                        slots.insert(key.clone(), RefreshSlot::InFlight(Arc::clone(&notify)));
+                        drop(slots);
+                        let result = self.exchange_refresh_token(refresh_token).await;
+                        let mut slots = self.refresh_slots.lock().await;
+                        if let Some(tokens) = &result {
+                            slots.insert(key.clone(), RefreshSlot::Done(tokens.clone()));
+                        } else {
+                            slots.remove(&key);
+                        }
+                        notify.notify_waiters();
+                        return result;
+                    }
+                }
+            };
+            if let Some(notify) = notify_waiter {
+                notify.notified().await;
+            }
+        }
+    }
+
+    async fn exchange_refresh_token(&self, refresh_token: &str) -> Option<RefreshedTokens> {
+        let existing = self.token_endpoint.lock().ok()?.clone();
+        let endpoint = match existing {
+            Some(v) => v,
+            None => {
+                let discovery = self.discovery().await?;
+                let resolved = self.endpoint(discovery.get("token_endpoint")?.as_str()?)?;
+                if let Ok(mut cached) = self.token_endpoint.lock() {
+                    *cached = Some(resolved.clone());
+                }
+                resolved
+            }
+        };
+        let request = self
+            .client
+            .post(endpoint)
+            .header("custom_trace_id", uuid::Uuid::new_v4().to_string())
+            .form(&[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", refresh_token),
+                ("client_id", self.client_id.as_str()),
+            ]);
+        let response = crate::observability::send_traced(
+            &self.client,
+            "POST /openidc/connect/token (refresh)",
+            request,
+        )
+        .await
+        .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let tokens: Value = response.json().await.ok()?;
+        let access_token = tokens
+            .get("access_token")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())?
+            .to_owned();
+        let new_refresh = tokens
+            .get("refresh_token")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        let id_token = tokens
+            .get("id_token")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        Some(RefreshedTokens {
+            access_token,
+            refresh_token: new_refresh,
+            id_token,
+            cached_at: Instant::now(),
+        })
     }
     fn endpoint(&self, value: &str) -> Option<url::Url> {
         let url = url::Url::parse(value).ok()?;
@@ -662,5 +846,50 @@ mod tests {
         headers.insert("x-forwarded-proto", "https".parse().unwrap());
         assert!(login.secure(&headers, false));
         assert!(login.secure(&HeaderMap::new(), true));
+    }
+
+    #[test]
+    fn access_token_refresh_check_detects_expired_and_expiring_jwts() {
+        let make_jwt = |exp: i64| {
+            let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+            let payload = URL_SAFE_NO_PAD.encode(format!(r#"{{"exp":{exp}}}"#));
+            format!("{header}.{payload}.sig")
+        };
+        let now = 1_700_000_000;
+        assert!(!access_token_needs_refresh(&make_jwt(now + 3600), now));
+        assert!(access_token_needs_refresh(&make_jwt(now + 30), now));
+        assert!(access_token_needs_refresh(&make_jwt(now - 10), now));
+        assert!(!access_token_needs_refresh("opaque-synthetic-token", now));
+    }
+}
+
+pub(crate) fn access_token_needs_refresh(access_token: &str, now_unix: i64) -> bool {
+    let mut parts = access_token.split('.');
+    let (Some(_), Some(payload), Some(_), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(payload) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    json.get("exp")
+        .and_then(Value::as_i64)
+        .is_some_and(|exp| exp <= now_unix + ACCESS_TOKEN_REFRESH_LEEWAY_SECS)
+}
+
+fn replace_claim(claims: &mut Vec<(String, String)>, name: &str, value: &str) {
+    let mut replaced = false;
+    for (k, v) in claims.iter_mut() {
+        if k.eq_ignore_ascii_case(name) {
+            *v = value.to_owned();
+            replaced = true;
+        }
+    }
+    if !replaced {
+        claims.push((name.to_owned(), value.to_owned()));
     }
 }

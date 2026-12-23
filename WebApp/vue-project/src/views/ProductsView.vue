@@ -21,11 +21,41 @@ type Product = {
   actions: Action[]
   extra?: 'demo' | 'star'
   playStore?: boolean
+  warning?: boolean
 }
 
 const activeFilter = ref<Category>('all')
 
 const products: Product[] = [
+  // Pin test releases explicitly: GitHub's /latest excludes prereleases.
+  {
+    key: 'katanaChrome',
+    categories: ['research'],
+    icon: 'bi-browser-chrome',
+    iconClass: '',
+    badgeKey: 'inDevelopment',
+    badgeClass: 'bg-warning text-dark',
+    featureClass: 'text-primary',
+    warning: true,
+    actions: [
+      { href: 'https://github.com/jetcar/katana-chrome/releases/tag/v0.1.0-test', labelKey: 'common.download', icon: 'bi-download', className: 'btn-primary' },
+      { href: 'https://github.com/jetcar/katana-chrome#readme', labelKey: 'common.documentation', icon: 'bi-book', className: 'btn-outline-secondary' },
+    ],
+  },
+  {
+    key: 'katanaAndroid',
+    categories: ['research'],
+    icon: 'bi-android2',
+    iconClass: 'bg-finance',
+    badgeKey: 'inDevelopment',
+    badgeClass: 'bg-warning text-dark',
+    featureClass: 'text-success',
+    warning: true,
+    actions: [
+      { href: 'https://github.com/jetcar/katana-android/releases/tag/v10-test', labelKey: 'common.download', icon: 'bi-download', className: 'btn-success' },
+      { href: 'https://github.com/jetcar/katana-android#readme', labelKey: 'common.documentation', icon: 'bi-book', className: 'btn-outline-secondary' },
+    ],
+  },
   {
     key: 'passi',
     categories: ['services', 'openSource'],
@@ -215,6 +245,7 @@ const featureKeys = (product: Product) => Array.from({ length: 5 }, (_, index) =
               </div>
               <div class="product-body">
                 <p class="product-description">{{ $t(`products.items.${product.key}.description`) }}</p>
+                <p v-if="product.warning" class="alert alert-warning">{{ $t(`products.items.${product.key}.warning`) }}</p>
                 <div class="product-features mb-4">
                   <h5>{{ $t('products.keyFeatures') }}</h5>
                   <ul>

@@ -308,6 +308,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown())
         .await?;
     }
+    passi_backend::observability::flush_logs().await;
     Ok(())
 }
 

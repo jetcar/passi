@@ -11,20 +11,31 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
+    fs::OpenOptions,
     future::Future,
+    io::Write,
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Instant, SystemTime},
 };
+use tokio::sync::{mpsc, oneshot};
 
 static REQUESTS: AtomicU64 = AtomicU64::new(0);
 static ERRORS: AtomicU64 = AtomicU64::new(0);
 static IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 static LATENCY_MS: AtomicU64 = AtomicU64::new(0);
+static LOG_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+const LOG_QUEUE_CAPACITY: usize = 16_384;
+const LOG_BATCH_MAX_LINES: usize = 256;
+const LOG_BATCH_MAX_BYTES: usize = 64 * 1024;
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
 
 static TRACE_CONFIG: OnceLock<TraceConfig> = OnceLock::new();
+static LOG_SENDER: OnceLock<mpsc::Sender<LogCommand>> = OnceLock::new();
 
 #[derive(Clone)]
 struct TraceConfig {
@@ -52,6 +63,7 @@ pub fn init_tracing(
     service_name: impl Into<String>,
     project_id: Option<String>,
 ) {
+    let _ = log_sender();
     let _ = TRACE_CONFIG.set(TraceConfig {
         exporter,
         service_name: service_name.into(),
@@ -146,20 +158,63 @@ fn parse_custom_trace_id(raw: &str) -> Option<String> {
     }
 }
 
-fn random_hex<const N: usize>() -> String {
-    let mut bytes = [0u8; N];
-    loop {
-        OsRng.fill_bytes(&mut bytes);
-        if bytes.iter().any(|b| *b != 0) {
-            break;
+thread_local! {
+    static THREAD_TRACE_RNG: Cell<(u64, u64)> = Cell::new(seed_thread_rng());
+}
+
+fn seed_thread_rng() -> (u64, u64) {
+    let mut seed = [0u8; 16];
+    OsRng.fill_bytes(&mut seed);
+    let mut s0 = u64::from_le_bytes([
+        seed[0], seed[1], seed[2], seed[3], seed[4], seed[5], seed[6], seed[7],
+    ]);
+    let s1 = u64::from_le_bytes([
+        seed[8], seed[9], seed[10], seed[11], seed[12], seed[13], seed[14], seed[15],
+    ]);
+    if s0 == 0 && s1 == 0 {
+        s0 = 0x9e37_79b9_7f4a_7c15;
+    }
+    (s0, s1)
+}
+
+fn next_thread_u64() -> u64 {
+    THREAD_TRACE_RNG.with(|state| {
+        loop {
+            let (s0, mut s1) = state.get();
+            let result = s0.wrapping_add(s1);
+            s1 ^= s0;
+            let next0 = s0.rotate_left(24) ^ s1 ^ (s1 << 16);
+            let next1 = s1.rotate_left(37);
+            state.set((next0, next1));
+            if result != 0 {
+                return result;
+            }
         }
+    })
+}
+
+fn write_u64_hex(mut value: u64, dst: &mut [u8; 16]) {
+    for idx in (0..16).rev() {
+        dst[idx] = HEX_LOWER[(value & 0x0f) as usize];
+        value >>= 4;
     }
-    let mut out = String::with_capacity(N * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+}
+
+fn random_span_id() -> String {
+    let mut hex = [0u8; 16];
+    write_u64_hex(next_thread_u64(), &mut hex);
+    std::str::from_utf8(&hex).expect("ascii hex").to_owned()
+}
+
+fn random_trace_id() -> String {
+    let mut hi = [0u8; 16];
+    let mut lo = [0u8; 16];
+    write_u64_hex(next_thread_u64(), &mut hi);
+    write_u64_hex(next_thread_u64(), &mut lo);
+    let mut full = [0u8; 32];
+    full[..16].copy_from_slice(&hi);
+    full[16..].copy_from_slice(&lo);
+    std::str::from_utf8(&full).expect("ascii hex").to_owned()
 }
 
 fn extract_incoming_trace(headers: &HeaderMap) -> IncomingTrace {
@@ -196,7 +251,7 @@ fn extract_incoming_trace(headers: &HeaderMap) -> IncomingTrace {
         };
     }
     IncomingTrace {
-        trace_id: random_hex::<16>(),
+        trace_id: random_trace_id(),
         parent_span_id: None,
         same_process_as_parent: None,
         sampled: None,
@@ -214,7 +269,7 @@ fn current_trace_config() -> TraceConfig {
 async fn request_log(request: Request, next: Next) -> Response {
     let config = current_trace_config();
     let incoming = extract_incoming_trace(request.headers());
-    let span_id = random_hex::<8>();
+    let span_id = random_span_id();
     let path = request.uri().path().to_owned();
     let method = request.method().clone();
     let correlation = crate::http::correlation_id(request.headers())
@@ -274,18 +329,20 @@ async fn run_request_with_context(
     }
     let level = if status >= 500 { "error" } else { "info" };
     if !should_suppress_request_log(&path, status, latency) {
-        emit_event(
+        enqueue_log(LogCommand::Request(RequestLogEntry {
+            timestamp: end_system,
             level,
-            "request",
-            json!({
-                "method": method.as_str(),
-                "path": path,
-                "status": status,
-                "latency_ms": latency,
-                "correlation_id": correlation,
-            }),
-            Some(&ctx),
-        );
+            service_name: ctx.service_name.clone(),
+            project_id: ctx.project_id.clone(),
+            trace_id: ctx.trace_id.clone(),
+            span_id: ctx.span_id.clone(),
+            sampled: ctx.sampled,
+            method: method.clone(),
+            path: path.clone(),
+            status,
+            latency_ms: latency,
+            correlation_id: correlation.clone(),
+        }));
     }
     if ctx.sampled
         && let Some(exporter) = &ctx.exporter
@@ -351,9 +408,199 @@ fn gcp_severity(level: &str) -> &'static str {
     }
 }
 
+struct RequestLogEntry {
+    timestamp: SystemTime,
+    level: &'static str,
+    service_name: String,
+    project_id: Option<String>,
+    trace_id: String,
+    span_id: String,
+    sampled: bool,
+    method: axum::http::Method,
+    path: String,
+    status: u16,
+    latency_ms: u64,
+    correlation_id: String,
+}
+
+struct CustomEventEntry {
+    timestamp: SystemTime,
+    level: &'static str,
+    name: String,
+    fields: Value,
+    ctx: Option<TraceContext>,
+}
+
+enum LogCommand {
+    Request(RequestLogEntry),
+    Event(CustomEventEntry),
+    Flush(oneshot::Sender<()>),
+}
+
+#[derive(serde::Serialize)]
+struct RequestLogJson<'a> {
+    ts: &'a str,
+    level: &'static str,
+    severity: &'static str,
+    event: &'static str,
+    service: &'a str,
+    #[serde(rename = "logging.googleapis.com/trace")]
+    trace: &'a str,
+    #[serde(rename = "logging.googleapis.com/spanId")]
+    span_id: &'a str,
+    #[serde(rename = "logging.googleapis.com/trace_sampled")]
+    trace_sampled: bool,
+    method: &'a str,
+    path: &'a str,
+    status: u16,
+    latency_ms: u64,
+    correlation_id: &'a str,
+}
+
+enum StderrSink {
+    DirectFile(std::fs::File),
+    FallbackStderr,
+}
+
+impl StderrSink {
+    fn open() -> Self {
+        for candidate in ["/proc/self/fd/2", "/dev/stderr"] {
+            if let Ok(file) = OpenOptions::new().write(true).open(candidate) {
+                return Self::DirectFile(file);
+            }
+        }
+        Self::FallbackStderr
+    }
+
+    fn write_batch(&mut self, bytes: &[u8]) {
+        match self {
+            Self::DirectFile(file) => {
+                let _ = file.write_all(bytes);
+            }
+            Self::FallbackStderr => {
+                let _ = std::io::stderr().write_all(bytes);
+            }
+        }
+    }
+}
+
+fn append_request_log_line(buf: &mut Vec<u8>, entry: &RequestLogEntry) {
+    let dt: chrono::DateTime<chrono::Utc> = entry.timestamp.into();
+    let ts = dt.to_rfc3339();
+    let trace = match &entry.project_id {
+        Some(project) => format!("projects/{project}/traces/{}", entry.trace_id),
+        None => entry.trace_id.clone(),
+    };
+    let payload = RequestLogJson {
+        ts: &ts,
+        level: entry.level,
+        severity: gcp_severity(entry.level),
+        event: "request",
+        service: &entry.service_name,
+        trace: &trace,
+        span_id: &entry.span_id,
+        trace_sampled: entry.sampled,
+        method: entry.method.as_str(),
+        path: &entry.path,
+        status: entry.status,
+        latency_ms: entry.latency_ms,
+        correlation_id: &entry.correlation_id,
+    };
+    if serde_json::to_writer(&mut *buf, &payload).is_ok() {
+        buf.push(b'\n');
+    }
+}
+
+fn append_custom_event_line(buf: &mut Vec<u8>, entry: CustomEventEntry) {
+    let dt: chrono::DateTime<chrono::Utc> = entry.timestamp.into();
+    let value = format_event_json_at(
+        &dt.to_rfc3339(),
+        entry.level,
+        &entry.name,
+        entry.fields,
+        entry.ctx.as_ref(),
+    );
+    if serde_json::to_writer(&mut *buf, &value).is_ok() {
+        buf.push(b'\n');
+    }
+}
+
+fn append_log_command(
+    buf: &mut Vec<u8>,
+    flush_waiters: &mut Vec<oneshot::Sender<()>>,
+    cmd: LogCommand,
+) {
+    match cmd {
+        LogCommand::Request(entry) => append_request_log_line(buf, &entry),
+        LogCommand::Event(entry) => append_custom_event_line(buf, entry),
+        LogCommand::Flush(tx) => flush_waiters.push(tx),
+    }
+}
+
+fn spawn_log_writer() -> mpsc::Sender<LogCommand> {
+    let (tx, mut rx) = mpsc::channel::<LogCommand>(LOG_QUEUE_CAPACITY);
+    let _ = std::thread::Builder::new()
+        .name("passi-async-log".into())
+        .spawn(move || {
+            let mut sink = StderrSink::open();
+            let mut buf = Vec::with_capacity(LOG_BATCH_MAX_BYTES + 4096);
+            let mut flush_waiters = Vec::new();
+            while let Some(first) = rx.blocking_recv() {
+                buf.clear();
+                flush_waiters.clear();
+                append_log_command(&mut buf, &mut flush_waiters, first);
+                let mut count = 1usize;
+                while count < LOG_BATCH_MAX_LINES && buf.len() < LOG_BATCH_MAX_BYTES {
+                    match rx.try_recv() {
+                        Ok(next) => {
+                            append_log_command(&mut buf, &mut flush_waiters, next);
+                            count += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if !buf.is_empty() {
+                    sink.write_batch(&buf);
+                }
+                for waiter in flush_waiters.drain(..) {
+                    let _ = waiter.send(());
+                }
+            }
+        });
+    tx
+}
+
+fn log_sender() -> &'static mpsc::Sender<LogCommand> {
+    LOG_SENDER.get_or_init(spawn_log_writer)
+}
+
+fn enqueue_log(cmd: LogCommand) {
+    if log_sender().try_send(cmd).is_err() {
+        LOG_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub async fn flush_logs() {
+    let (tx, rx) = oneshot::channel();
+    if log_sender().send(LogCommand::Flush(tx)).await.is_ok() {
+        let _ = rx.await;
+    }
+}
+
+#[cfg(test)]
 fn format_event_json(level: &str, name: &str, fields: Value, ctx: Option<&TraceContext>) -> Value {
+    format_event_json_at(&chrono::Utc::now().to_rfc3339(), level, name, fields, ctx)
+}
+
+fn format_event_json_at(
+    ts: &str,
+    level: &str,
+    name: &str,
+    fields: Value,
+    ctx: Option<&TraceContext>,
+) -> Value {
     let mut line = json!({
-        "ts": chrono::Utc::now().to_rfc3339(),
+        "ts": ts,
         "level": level,
         "severity": gcp_severity(level),
         "event": name,
@@ -385,14 +632,18 @@ fn format_event_json(level: &str, name: &str, fields: Value, ctx: Option<&TraceC
     line
 }
 
-fn emit_event(level: &str, name: &str, fields: Value, explicit_ctx: Option<&TraceContext>) {
-    let line = if let Some(ctx) = explicit_ctx {
-        format_event_json(level, name, fields, Some(ctx))
-    } else {
-        let task_ctx = CURRENT_TRACE.try_with(Clone::clone).ok();
-        format_event_json(level, name, fields, task_ctx.as_ref())
+fn emit_event(level: &'static str, name: &str, fields: Value, explicit_ctx: Option<&TraceContext>) {
+    let ctx = match explicit_ctx {
+        Some(ctx) => Some(ctx.clone()),
+        None => CURRENT_TRACE.try_with(Clone::clone).ok(),
     };
-    eprintln!("{line}");
+    enqueue_log(LogCommand::Event(CustomEventEntry {
+        timestamp: SystemTime::now(),
+        level,
+        name: name.to_owned(),
+        fields,
+        ctx,
+    }));
 }
 
 pub fn event(name: &str, fields: Value) {
@@ -488,7 +739,7 @@ where
     if !parent.sampled || parent.exporter.is_none() {
         return fut.await;
     }
-    let span_id = random_hex::<8>();
+    let span_id = random_span_id();
     let child = TraceContext {
         trace_id: parent.trace_id.clone(),
         span_id: span_id.clone(),
@@ -533,7 +784,7 @@ where
     if !parent.sampled || parent.exporter.is_none() {
         return f();
     }
-    let span_id = random_hex::<8>();
+    let span_id = random_span_id();
     let start_system = SystemTime::now();
     let started = Instant::now();
     let output = f();
@@ -589,7 +840,7 @@ pub async fn send_traced(
 ) -> Result<reqwest::Response, reqwest::Error> {
     let mut request = builder.build()?;
     let current = CURRENT_TRACE.try_with(Clone::clone).ok();
-    let span_id = random_hex::<8>();
+    let span_id = random_span_id();
     let method = request.method().as_str().to_owned();
     let path = request.url().path().to_owned();
     if let Some(ctx) = &current {
@@ -651,11 +902,12 @@ pub async fn metrics() -> Response {
 
 fn metrics_body() -> String {
     format!(
-        "# HELP passi_http_requests_total Total HTTP requests.\n# TYPE passi_http_requests_total counter\npassi_http_requests_total {}\n# HELP passi_http_errors_total HTTP 5xx responses.\n# TYPE passi_http_errors_total counter\npassi_http_errors_total {}\n# HELP passi_http_in_flight In-flight HTTP requests.\n# TYPE passi_http_in_flight gauge\npassi_http_in_flight {}\n# HELP passi_http_latency_ms_total Cumulative request latency in milliseconds.\n# TYPE passi_http_latency_ms_total counter\npassi_http_latency_ms_total {}\n",
+        "# HELP passi_http_requests_total Total HTTP requests.\n# TYPE passi_http_requests_total counter\npassi_http_requests_total {}\n# HELP passi_http_errors_total HTTP 5xx responses.\n# TYPE passi_http_errors_total counter\npassi_http_errors_total {}\n# HELP passi_http_in_flight In-flight HTTP requests.\n# TYPE passi_http_in_flight gauge\npassi_http_in_flight {}\n# HELP passi_http_latency_ms_total Cumulative request latency in milliseconds.\n# TYPE passi_http_latency_ms_total counter\npassi_http_latency_ms_total {}\n# HELP passi_log_dropped_total Log lines dropped due to full async queue.\n# TYPE passi_log_dropped_total counter\npassi_log_dropped_total {}\n",
         REQUESTS.load(Ordering::Relaxed),
         ERRORS.load(Ordering::Relaxed),
         IN_FLIGHT.load(Ordering::Relaxed),
         LATENCY_MS.load(Ordering::Relaxed),
+        LOG_DROPPED.load(Ordering::Relaxed),
     )
 }
 
@@ -884,5 +1136,66 @@ mod tests {
         let (none_name, none_stmt) = summarize_sql_span("pg.query", None);
         assert_eq!(none_name, "pg.query");
         assert_eq!(none_stmt, None);
+    }
+
+    #[tokio::test]
+    async fn async_logger_serializes_request_and_flushes_concurrent_batches() {
+        let entry = RequestLogEntry {
+            timestamp: SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+            level: "info",
+            service_name: "PassiApi".into(),
+            project_id: Some("passi-165ca".into()),
+            trace_id: "0af7651916cd43dd8448eb211c80319c".into(),
+            span_id: "b7ad6b7169203331".into(),
+            sampled: false,
+            method: axum::http::Method::GET,
+            path: "/passiapi/api/auth/check".into(),
+            status: 400,
+            latency_ms: 2,
+            correlation_id: "corr-42".into(),
+        };
+        let mut buf = Vec::new();
+        append_request_log_line(&mut buf, &entry);
+        assert_eq!(buf.last(), Some(&b'\n'));
+        let parsed: Value = serde_json::from_slice(&buf[..buf.len() - 1]).unwrap();
+        assert_eq!(parsed["event"], "request");
+        assert_eq!(parsed["severity"], "INFO");
+        assert_eq!(parsed["service"], "PassiApi");
+        assert_eq!(
+            parsed["logging.googleapis.com/trace"],
+            "projects/passi-165ca/traces/0af7651916cd43dd8448eb211c80319c"
+        );
+        assert_eq!(parsed["logging.googleapis.com/spanId"], "b7ad6b7169203331");
+        assert_eq!(parsed["logging.googleapis.com/trace_sampled"], false);
+        assert_eq!(parsed["method"], "GET");
+        assert_eq!(parsed["path"], "/passiapi/api/auth/check");
+        assert_eq!(parsed["status"], 400);
+        assert_eq!(parsed["latency_ms"], 2);
+        assert_eq!(parsed["correlation_id"], "corr-42");
+
+        let mut handles = Vec::new();
+        for idx in 0..64 {
+            handles.push(tokio::spawn(async move {
+                event("batch_probe", json!({"idx": idx}));
+            }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        flush_logs().await;
+    }
+
+    #[test]
+    fn fast_thread_rng_emits_valid_distinct_nonzero_hex_ids() {
+        let t1 = random_trace_id();
+        let t2 = random_trace_id();
+        let s1 = random_span_id();
+        let s2 = random_span_id();
+        assert!(is_lower_or_upper_hex(&t1, 32) && non_zero_hex(&t1));
+        assert!(is_lower_or_upper_hex(&t2, 32) && non_zero_hex(&t2));
+        assert!(is_lower_or_upper_hex(&s1, 16) && non_zero_hex(&s1));
+        assert!(is_lower_or_upper_hex(&s2, 16) && non_zero_hex(&s2));
+        assert_ne!(t1, t2);
+        assert_ne!(s1, s2);
     }
 }

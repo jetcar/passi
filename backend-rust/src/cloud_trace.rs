@@ -3,7 +3,10 @@
 use crate::gcp_auth::{GcpServiceAccountAuth, setting, validate_endpoint};
 use serde_json::{Map, Value, json};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::mpsc;
@@ -51,39 +54,59 @@ pub struct CloudSpan {
     pub db_statement: Option<String>,
 }
 
-struct TokenBucket {
+const TOKEN_SCALE: u64 = 1_000_000;
+const TOKENS_BITS: u32 = 26;
+const TOKENS_MASK: u64 = (1 << TOKENS_BITS) - 1;
+const MAX_TIMESTAMP_MS: u64 = (1 << (64 - TOKENS_BITS)) - 1;
+
+/// Lock-free token bucket packing (last_refill_ms << 26 | micro_tokens) into one AtomicU64.
+/// Eliminates mutex contention on every incoming HTTP request.
+struct AtomicTokenBucket {
     qps: f64,
-    burst: f64,
-    tokens: f64,
-    last_refill: Instant,
+    burst_micros: u64,
+    base: Instant,
+    state: AtomicU64,
 }
 
-impl TokenBucket {
+impl AtomicTokenBucket {
     fn new(qps: f64) -> Self {
-        let burst = if qps > 0.0 { DEFAULT_BURST } else { 0.0 };
+        let burst_micros = if qps > 0.0 {
+            ((DEFAULT_BURST * TOKEN_SCALE as f64) as u64).min(TOKENS_MASK)
+        } else {
+            0
+        };
         Self {
             qps,
-            burst,
-            tokens: burst,
-            last_refill: Instant::now(),
+            burst_micros,
+            base: Instant::now(),
+            state: AtomicU64::new(burst_micros),
         }
     }
 
-    fn take(&mut self, now: Instant) -> bool {
+    fn take(&self, now: Instant) -> bool {
         if self.qps <= 0.0 {
             return false;
         }
-        let elapsed = now
-            .saturating_duration_since(self.last_refill)
-            .as_secs_f64();
-        self.last_refill = now;
-        self.tokens = (self.tokens + elapsed * self.qps).min(self.burst);
-        if self.tokens >= 1.0 {
-            self.tokens -= 1.0;
-            true
-        } else {
-            false
-        }
+        let now_ms =
+            (now.saturating_duration_since(self.base).as_millis() as u64).min(MAX_TIMESTAMP_MS);
+        self.state
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |packed| {
+                let last_ms = packed >> TOKENS_BITS;
+                let tokens = packed & TOKENS_MASK;
+                let elapsed_ms = now_ms.saturating_sub(last_ms);
+                let added = ((elapsed_ms as f64) * self.qps * 1_000.0) as u64;
+                let (new_last_ms, new_tokens) = if added > 0 || tokens >= self.burst_micros {
+                    (now_ms, tokens.saturating_add(added).min(self.burst_micros))
+                } else {
+                    (last_ms, tokens)
+                };
+                if new_tokens >= TOKEN_SCALE {
+                    Some((new_last_ms << TOKENS_BITS) | (new_tokens - TOKEN_SCALE))
+                } else {
+                    None
+                }
+            })
+            .is_ok()
     }
 }
 
@@ -92,7 +115,7 @@ pub struct TraceExporter {
     project_id: String,
     service_name: String,
     tx: mpsc::Sender<CloudSpan>,
-    limiter: Arc<Mutex<TokenBucket>>,
+    limiter: Arc<AtomicTokenBucket>,
 }
 
 pub struct TraceWorker {
@@ -146,7 +169,7 @@ impl TraceExporter {
             project_id: auth.project_id().to_owned(),
             service_name,
             tx,
-            limiter: Arc::new(Mutex::new(TokenBucket::new(qps))),
+            limiter: Arc::new(AtomicTokenBucket::new(qps)),
         };
         let worker = TraceWorker { auth, api_base, rx };
         (exporter, worker)
@@ -166,11 +189,7 @@ impl TraceExporter {
         }
         match upstream_sampled {
             Some(sampled) => sampled,
-            None => self
-                .limiter
-                .lock()
-                .map(|mut bucket| bucket.take(Instant::now()))
-                .unwrap_or(false),
+            None => self.limiter.take(Instant::now()),
         }
     }
 

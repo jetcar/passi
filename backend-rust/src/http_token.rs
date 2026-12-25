@@ -27,15 +27,7 @@ pub(crate) async fn endpoint(
 
 async fn update(state: &SessionHttpState, input: &TokenUpdate) -> Result<(), Error> {
     // Never start a transaction on the shared client's concurrent read connection.
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let mut tx = client.transaction().await?;
     let result = update_in_transaction(&mut tx, input).await;
     match result {

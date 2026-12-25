@@ -23,6 +23,7 @@ pub struct SessionHttpState {
     pub(crate) signup_email: Option<Arc<crate::signup_email::SmtpSignupSender>>,
     pub(crate) api_base_url: Option<String>,
     pub(crate) transaction_config: Option<tokio_postgres::Config>,
+    pub(crate) transaction_pool: Option<Arc<crate::pg_pool::LazyDbPool>>,
     pub(crate) do_not_send_mail: bool,
 }
 
@@ -42,6 +43,7 @@ impl SessionHttpState {
             signup_email: None,
             api_base_url: None,
             transaction_config: None,
+            transaction_pool: None,
             do_not_send_mail: false,
         })
     }
@@ -52,10 +54,25 @@ impl SessionHttpState {
         self
     }
 
-    /// Dedicated request connections keep transactions isolated from shared reads.
+    /// Pooled dedicated connections keep transactions isolated from shared reads
+    /// without paying per-request TCP + SCRAM-SHA-256 connection setup.
     pub fn with_postgres_transactions(mut self, config: tokio_postgres::Config) -> Self {
+        self.transaction_pool = Some(Arc::new(crate::pg_pool::LazyDbPool::new(
+            config.clone(),
+            crate::pg_pool::pool_size(),
+        )));
         self.transaction_config = Some(config);
         self
+    }
+
+    pub(crate) async fn transaction_client(
+        &self,
+    ) -> Result<crate::pg_pool::LazyDbGuard, tokio_postgres::Error> {
+        self.transaction_pool
+            .as_ref()
+            .expect("route gated")
+            .acquire()
+            .await
     }
 
     /// Enables the local contract recorder only after validating the isolated run.

@@ -131,14 +131,10 @@ async fn unlink(
     state: &SessionHttpState,
     grant: &Grant,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let config = state
-        .transaction_config
-        .as_ref()
-        .ok_or("Missing transaction configuration")?;
-    let (mut client, connection) = config.connect(tokio_postgres::NoTls).await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    if state.transaction_pool.is_none() {
+        return Err("Missing transaction configuration".into());
+    }
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     let user = tx
         .query_opt(

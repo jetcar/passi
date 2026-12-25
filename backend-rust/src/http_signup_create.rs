@@ -78,15 +78,7 @@ async fn signup(
     input: &SignupCode,
     email: &str,
 ) -> Result<String, Error> {
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     match in_transaction(&tx, input, email).await {
         Ok(code) => {

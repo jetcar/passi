@@ -107,10 +107,10 @@ pub(crate) async fn endpoint(
     if input.device_id == input.current_device_id {
         return client_error("Current device cannot be removed");
     }
-    let Some(config) = state.transaction_config.as_ref() else {
+    if state.transaction_pool.is_none() {
         return http_format::internal_error();
-    };
-    match remove(config, &input).await {
+    }
+    match remove(state, &input).await {
         Ok(Some(message)) => client_error(message),
         Ok(None) => StatusCode::OK.into_response(),
         Err(RemoveError::Concurrency) => {
@@ -150,16 +150,13 @@ fn client_error(message: &str) -> Response {
 }
 
 async fn remove(
-    config: &tokio_postgres::Config,
+    state: &SessionHttpState,
     input: &DeleteDevice,
 ) -> Result<Option<&'static str>, RemoveError> {
-    // A dedicated request connection prevents transaction interleaving with
+    // A pooled dedicated connection prevents transaction interleaving with
     // the shared client's concurrent queries. The initial eager read is outside
     // SaveChanges, as in UserRepository.GetUserByAccount.
-    let (mut client, connection) = config.connect(tokio_postgres::NoTls).await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let rows = client.query(r#"SELECT u."Id" AS owner_id,u."DeviceId" AS primary_id,
         l."Id" AS link_id,l."DeviceId" AS physical_id,l."CreationTime",d."DeviceId" AS device_text
         FROM (SELECT "Id","DeviceId" FROM "Users" u WHERE "Guid"=$1 AND EXISTS

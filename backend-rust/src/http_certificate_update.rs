@@ -48,15 +48,7 @@ async fn update(
     state: &SessionHttpState,
     input: &CertificateUpdate,
 ) -> Result<Option<String>, Failure> {
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     let result = update_in_transaction(&tx, input).await;
     match result {

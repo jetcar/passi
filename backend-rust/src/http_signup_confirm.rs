@@ -46,15 +46,7 @@ pub(crate) async fn endpoint(
 }
 
 async fn confirm(state: &SessionHttpState, input: &SignupConfirm) -> Result<Uuid, Failure> {
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     match in_transaction(&tx, input).await {
         Ok(guid) => {

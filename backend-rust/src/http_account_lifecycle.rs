@@ -92,15 +92,7 @@ fn failure(message: &str) -> Response {
     response
 }
 async fn prepare(state: &SessionHttpState, email: &str) -> Result<Option<String>, Error> {
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     let exists: bool = tx
         .query_one(
@@ -189,15 +181,7 @@ async fn confirmation(state: &SessionHttpState, username: &str, code: &str) -> R
     if !count.is_some_and(|v| v < 10) {
         return Ok(false);
     }
-    let (mut client, connection) = state
-        .transaction_config
-        .as_ref()
-        .expect("route gated")
-        .connect(tokio_postgres::NoTls)
-        .await?;
-    tokio::spawn(async move {
-        let _ = connection.await;
-    });
+    let mut client = state.transaction_client().await?;
     let tx = client.transaction().await?;
     let row = tx
         .query_one(

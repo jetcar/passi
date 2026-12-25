@@ -11,8 +11,60 @@ use axum::{
 };
 use chrono::Utc;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::Notify;
 use uuid::Uuid;
+
+const WAITER_SHARDS: usize = 64;
+const MAX_CHECK_WAIT_SECS: u64 = 25;
+
+pub(crate) struct SessionWaiters {
+    shards: Vec<Mutex<HashMap<Uuid, Arc<Notify>>>>,
+}
+
+impl SessionWaiters {
+    fn new() -> Self {
+        Self {
+            shards: (0..WAITER_SHARDS)
+                .map(|_| Mutex::new(HashMap::new()))
+                .collect(),
+        }
+    }
+
+    fn shard(&self, id: Uuid) -> &Mutex<HashMap<Uuid, Arc<Notify>>> {
+        &self.shards[(id.as_u128() as usize) & (WAITER_SHARDS - 1)]
+    }
+
+    fn subscribe(&self, id: Uuid) -> Arc<Notify> {
+        let mut map = self.shard(id).lock().expect("waiter shard poisoned");
+        Arc::clone(map.entry(id).or_insert_with(|| Arc::new(Notify::new())))
+    }
+
+    fn cleanup_if_sole(&self, id: Uuid, notify: &Arc<Notify>) {
+        let mut map = self.shard(id).lock().expect("waiter shard poisoned");
+        if let Some(existing) = map.get(&id)
+            && Arc::ptr_eq(existing, notify)
+            && Arc::strong_count(existing) <= 2
+        {
+            map.remove(&id);
+        }
+    }
+
+    pub(crate) fn notify(&self, id: Uuid) {
+        let entry = self
+            .shard(id)
+            .lock()
+            .expect("waiter shard poisoned")
+            .remove(&id);
+        if let Some(notify) = entry {
+            notify.notify_waiters();
+        }
+    }
+}
 
 pub struct SessionHttpState {
     pub(crate) postgres: PostgresStore,
@@ -25,6 +77,7 @@ pub struct SessionHttpState {
     pub(crate) transaction_config: Option<tokio_postgres::Config>,
     pub(crate) transaction_pool: Option<Arc<crate::pg_pool::LazyDbPool>>,
     pub(crate) do_not_send_mail: bool,
+    pub(crate) waiters: Arc<SessionWaiters>,
 }
 
 impl SessionHttpState {
@@ -45,7 +98,12 @@ impl SessionHttpState {
             transaction_config: None,
             transaction_pool: None,
             do_not_send_mail: false,
+            waiters: Arc::new(SessionWaiters::new()),
         })
+    }
+
+    pub(crate) fn notify_session(&self, id: Uuid) {
+        self.waiters.notify(id);
     }
 
     /// Preserves the legacy signup-code lookup configuration; sends no mail.
@@ -120,15 +178,60 @@ pub(crate) async fn endpoint(
         };
     if cancel {
         return match crate::observability::trace_span("auth.cancel", repository.cancel(id)).await {
-            Ok(()) => StatusCode::OK.into_response(),
+            Ok(()) => {
+                state.notify_session(id);
+                StatusCode::OK.into_response()
+            }
             Err(_) => crate::http_format::internal_error(),
         };
     }
-    let session = match crate::observability::trace_span("auth.check", repository.check(id)).await {
-        Ok(Some(session)) => session,
-        Ok(None) => return text_error("Session not found", headers),
-        Err(_) => return crate::http_format::internal_error(),
-    };
+    let mut session =
+        match crate::observability::trace_span("auth.check", repository.check(id)).await {
+            Ok(Some(session)) => session,
+            Ok(None) => return text_error("Session not found", headers),
+            Err(_) => return crate::http_format::internal_error(),
+        };
+    if let Some(requested_wait) = bind_wait_duration(query)
+        && is_session_pending(&session)
+    {
+        let notify = state.waiters.subscribe(id);
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        // Re-check once after subscribing so a concurrent authorize/cancel cannot race past us.
+        match repository.check(id).await {
+            Ok(Some(current)) => session = current,
+            Ok(None) => {
+                state.waiters.cleanup_if_sole(id, &notify);
+                return text_error("Session not found", headers);
+            }
+            Err(_) => {
+                state.waiters.cleanup_if_sole(id, &notify);
+                return crate::http_format::internal_error();
+            }
+        }
+        if is_session_pending(&session) {
+            let remaining = (session.expiration_time - Utc::now())
+                .to_std()
+                .unwrap_or(Duration::ZERO);
+            let wait_for = requested_wait.min(remaining);
+            if !wait_for.is_zero() {
+                let _ = tokio::time::timeout(wait_for, notified).await;
+                match crate::observability::trace_span("auth.check", repository.check(id)).await {
+                    Ok(Some(updated)) => session = updated,
+                    Ok(None) => {
+                        state.waiters.cleanup_if_sole(id, &notify);
+                        return text_error("Session not found", headers);
+                    }
+                    Err(_) => {
+                        state.waiters.cleanup_if_sole(id, &notify);
+                        return crate::http_format::internal_error();
+                    }
+                }
+            }
+        }
+        state.waiters.cleanup_if_sole(id, &notify);
+    }
     if session.status == Some(1) {
         return text_error("User canceled", headers);
     }
@@ -253,11 +356,22 @@ pub(crate) async fn authorize_endpoint(
     {
         return crate::http_format::internal_error();
     }
+    state.notify_session(input.session_id);
     crate::http_format::json(
         StatusCode::OK,
         json!({"sessionId": input.session_id, "registeredDevices": []}),
         headers,
     )
+}
+
+fn is_session_pending(session: &crate::sessions::SessionTempRecord) -> bool {
+    !matches!(session.status, Some(1..=3)) && Utc::now() <= session.expiration_time
+}
+
+fn bind_wait_duration(query: Option<&str>) -> Option<Duration> {
+    let raw = bind_string(query, "wait")?;
+    let secs: u64 = raw.trim().parse().ok()?;
+    (secs > 0).then(|| Duration::from_secs(secs.min(MAX_CHECK_WAIT_SECS)))
 }
 
 pub(crate) async fn active_endpoint(
@@ -583,4 +697,48 @@ fn invalid_guid(value: &str, empty: bool, cancel: bool, headers: &HeaderMap) -> 
         "application/problem+json",
         headers,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bind_wait_duration_clamps_and_ignores_zero_or_invalid() {
+        assert_eq!(bind_wait_duration(None), None);
+        assert_eq!(bind_wait_duration(Some("sessionId=abc")), None);
+        assert_eq!(bind_wait_duration(Some("sessionId=abc&wait=0")), None);
+        assert_eq!(bind_wait_duration(Some("sessionId=abc&wait=-5")), None);
+        assert_eq!(bind_wait_duration(Some("sessionId=abc&wait=abc")), None);
+        assert_eq!(
+            bind_wait_duration(Some("sessionId=abc&wait=8")),
+            Some(Duration::from_secs(8))
+        );
+        assert_eq!(
+            bind_wait_duration(Some("sessionId=abc&WAIT=120")),
+            Some(Duration::from_secs(MAX_CHECK_WAIT_SECS))
+        );
+    }
+
+    #[tokio::test]
+    async fn session_waiters_wake_immediately_and_clean_up_shards() {
+        let waiters = Arc::new(SessionWaiters::new());
+        let id = Uuid::new_v4();
+        let notify = waiters.subscribe(id);
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        let waiters_bg = Arc::clone(&waiters);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            waiters_bg.notify(id);
+        });
+
+        tokio::time::timeout(Duration::from_secs(1), notified)
+            .await
+            .expect("waiter should wake immediately on notify");
+        waiters.cleanup_if_sole(id, &notify);
+        assert!(waiters.shard(id).lock().unwrap().is_empty());
+    }
 }

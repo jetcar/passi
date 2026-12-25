@@ -229,20 +229,12 @@ async fn session_workflows_preserve_cache_sql_order_and_selection() {
         sessions.check(created.guid).await.unwrap(),
         Some(created.clone())
     );
-    let before = postgres
-        .session(created.guid, registration.account_guid)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(before.audit.modified_by, Some(ids.account_id));
     assert!(
-        before
-            .expires_at
-            .signed_duration_since(created.expiration_time)
-            .num_microseconds()
+        postgres
+            .session(created.guid, registration.account_guid)
+            .await
             .unwrap()
-            .abs()
-            <= 1
+            .is_none()
     );
     sessions
         .verify(
@@ -252,6 +244,21 @@ async fn session_workflows_preserve_cache_sql_order_and_selection() {
         )
         .await
         .unwrap();
+    let verified_db = postgres
+        .session(created.guid, registration.account_guid)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(verified_db.audit.modified_by, Some(ids.account_id));
+    assert!(
+        verified_db
+            .expires_at
+            .signed_duration_since(created.expiration_time)
+            .num_microseconds()
+            .unwrap()
+            .abs()
+            <= 1
+    );
     redis::cmd("PEXPIRE")
         .arg(session_key(created.guid))
         .arg(30_000)
@@ -272,7 +279,7 @@ async fn session_workflows_preserve_cache_sql_order_and_selection() {
         .unwrap()
         .unwrap();
     assert_eq!(canceled_db.signature.as_deref(), Some("synthetic-proof"));
-    assert_eq!(canceled_db.audit.created_at, before.audit.created_at);
+    assert_eq!(canceled_db.audit.created_at, verified_db.audit.created_at);
     let ttl: i64 = redis::cmd("PTTL")
         .arg(session_key(created.guid))
         .query_async(&mut raw_redis)
@@ -541,8 +548,8 @@ async fn session_workflows_preserve_cache_sql_order_and_selection() {
             .unwrap(),
         sql_before
     );
-    // Cancel is Redis-first, so its SQL failure leaves canceled cache and unchanged SQL.
-    assert_foreign_key_failure(failing.cancel(verify_target.guid).await);
+    // Pending cancellation is Redis-only; only already-verified sessions hit SQL on cancel.
+    failing.cancel(verify_target.guid).await.unwrap();
     assert_eq!(
         sessions
             .check(verify_target.guid)
@@ -558,47 +565,6 @@ async fn session_workflows_preserve_cache_sql_order_and_selection() {
             .await
             .unwrap(),
         sql_before
-    );
-    // Begin is also Redis-first: find only this synthetic attempt's orphan in the isolated cache.
-    let orphan_marker = format!("failed-begin-{}", Uuid::new_v4());
-    assert_foreign_key_failure(
-        failing
-            .begin(&begin_input(name.clone(), &orphan_marker))
-            .await,
-    );
-    let mut cursor = 0_u64;
-    let mut orphan = None;
-    loop {
-        let (next, keys): (u64, Vec<String>) = redis::cmd("SCAN")
-            .arg(cursor)
-            .arg("MATCH")
-            .arg("Models.SessionTempRecord.*")
-            .arg("COUNT")
-            .arg(100)
-            .query_async(&mut raw_redis)
-            .await
-            .unwrap();
-        for key in keys {
-            // The deliberately malformed test entry is still valid wire JSON; no check() here.
-            if let Some(record) = redis.get::<SessionTempRecord>(&key).await.unwrap()
-                && record.email.as_deref() == Some(name.as_str())
-                && record.random_string.as_deref() == Some(orphan_marker.as_str())
-            {
-                orphan = Some(record);
-            }
-        }
-        cursor = next;
-        if cursor == 0 {
-            break;
-        }
-    }
-    let orphan = orphan.expect("SQL-failed Begin retains its cache entry");
-    assert!(
-        postgres
-            .session(orphan.guid, registration.account_guid)
-            .await
-            .unwrap()
-            .is_none()
     );
 
     // Unchanged repeated operations refresh Redis but EF does not write SQL or change its actor.

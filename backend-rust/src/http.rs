@@ -1,4 +1,8 @@
 use crate::http_sessions::SessionHttpState;
+use aes::{
+    Aes128,
+    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+};
 use axum::{
     Router,
     extract::{Request, State},
@@ -6,11 +10,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use std::{
+    cell::RefCell,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
 use unicode_general_category::{GeneralCategory, get_general_category};
-use uuid::Uuid;
 
 const CORRELATION_HEADER: &str = "x-correlation-id";
 const UNIX_EPOCH_TICKS: u128 = 621_355_968_000_000_000;
@@ -38,80 +42,96 @@ async fn public_endpoint(
         return StatusCode::NOT_FOUND.into_response();
     };
     let (prefix, remainder) = without_slash.split_once('/').unwrap_or((without_slash, ""));
-    let decoded_prefix = percent_encoding::percent_decode_str(prefix).decode_utf8();
-    if !decoded_prefix.is_ok_and(|prefix| prefix.eq_ignore_ascii_case("passiapi")) {
+    if !prefix_is_passiapi(prefix) {
         return StatusCode::NOT_FOUND.into_response();
     }
 
     let correlation_id = correlation_id(request.headers());
-    let suffix = format!("/{remainder}");
-    let suffix = suffix.as_str();
-    let decoded = percent_encoding::percent_decode_str(suffix).decode_utf8();
-    let route = decoded.as_deref().unwrap_or(suffix);
-    let route = route.strip_suffix('/').unwrap_or(route);
-    // ASP.NET leaves encoded slashes inside a segment; never turn them into routes.
-    let encoded_slash = suffix.to_ascii_lowercase().contains("%2f");
-    let is_status = !encoded_slash && route.eq_ignore_ascii_case("/api/status");
-    let is_time = !encoded_slash && route.eq_ignore_ascii_case("/api/service/time");
+    let decoded_storage: String;
+    let decoded_cow: std::borrow::Cow<'_, str>;
+    let (encoded_slash, route_rel) = if !remainder.as_bytes().contains(&b'%') {
+        (false, remainder.strip_suffix('/').unwrap_or(remainder))
+    } else {
+        let encoded_slash = contains_encoded_slash(remainder.as_bytes());
+        decoded_storage = format!("/{remainder}");
+        let route = match percent_encoding::percent_decode_str(&decoded_storage).decode_utf8() {
+            Ok(cow) => {
+                decoded_cow = cow;
+                decoded_cow.as_ref()
+            }
+            Err(_) => decoded_storage.as_str(),
+        };
+        let route = route.strip_suffix('/').unwrap_or(route);
+        (
+            encoded_slash,
+            route.strip_prefix('/').unwrap_or("__no_match__"),
+        )
+    };
+    let is_status = !encoded_slash && route_rel.eq_ignore_ascii_case("api/status");
+    let is_time = !encoded_slash && route_rel.eq_ignore_ascii_case("api/service/time");
     let is_check =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/check");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/check");
     let is_cancel =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/cancel");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/cancel");
     let is_session =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/session");
-    let is_sync =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/syncaccounts");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/session");
+    let is_sync = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/auth/syncaccounts");
     let is_active = state.is_some()
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/auth/getactivesession");
+        && route_rel.eq_ignore_ascii_case("api/auth/getactivesession");
     let is_authorize =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/authorize");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/authorize");
     let is_start = state
         .as_ref()
         .is_some_and(|s| s.notification_directory.is_some() || s.firebase.is_some())
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/auth/start");
+        && route_rel.eq_ignore_ascii_case("api/auth/start");
     let is_devices =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/devices");
-    let is_delete_device =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/deletedevice");
-    let is_unlink_device =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/unlinkdevice");
-    let is_public_certificate =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/certificate/public");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/devices");
+    let is_delete_device = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/auth/deletedevice");
+    let is_unlink_device = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/auth/unlinkdevice");
+    let is_public_certificate = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/certificate/public");
     let is_token = state
         .as_ref()
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/token/update");
+        && route_rel.eq_ignore_ascii_case("api/token/update");
     let is_certificate_update = state
         .as_ref()
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/certificate/updatepubliccert");
+        && route_rel.eq_ignore_ascii_case("api/certificate/updatepubliccert");
     let is_signup_check =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/signup/check");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/signup/check");
     let is_signup_code =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/signup/code");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/signup/code");
     let is_signup_confirm = state
         .as_ref()
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/signup/confirm");
+        && route_rel.eq_ignore_ascii_case("api/signup/confirm");
     let is_signup_create = state.as_ref().is_some_and(|s| {
         s.transaction_config.is_some()
             && (s.notification_directory.is_some()
                 || s.signup_email.is_some()
                 || s.do_not_send_mail)
     }) && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/signup/signup");
+        && route_rel.eq_ignore_ascii_case("api/signup/signup");
     let is_account_delete =
-        state.is_some() && !encoded_slash && route.eq_ignore_ascii_case("/api/auth/delete");
+        state.is_some() && !encoded_slash && route_rel.eq_ignore_ascii_case("api/auth/delete");
     let is_delete_confirmation = state
         .as_ref()
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/signup/deleteconfirmation");
+        && route_rel.eq_ignore_ascii_case("api/signup/deleteconfirmation");
     let is_delete_code = state.as_ref().is_some_and(|s| {
         signup_delete_enabled(
             s.transaction_config.is_some(),
@@ -120,7 +140,7 @@ async fn public_endpoint(
             s.do_not_send_mail,
         )
     }) && !encoded_slash
-        && route.eq_ignore_ascii_case("/api/signup/delete");
+        && route_rel.eq_ignore_ascii_case("api/signup/delete");
     let is_post = is_delete_code
         || is_delete_confirmation
         || is_signup_create
@@ -268,6 +288,75 @@ fn dotnet_ticks(time: SystemTime) -> Option<u128> {
     }
 }
 
+fn prefix_is_passiapi(prefix: &str) -> bool {
+    if !prefix.as_bytes().contains(&b'%') {
+        prefix.eq_ignore_ascii_case("passiapi")
+    } else {
+        percent_encoding::percent_decode_str(prefix)
+            .decode_utf8()
+            .is_ok_and(|decoded| decoded.eq_ignore_ascii_case("passiapi"))
+    }
+}
+
+fn contains_encoded_slash(bytes: &[u8]) -> bool {
+    // ASP.NET leaves encoded slashes inside a segment; never turn them into routes.
+    bytes
+        .windows(3)
+        .any(|w| w[0] == b'%' && w[1] == b'2' && (w[2] == b'f' || w[2] == b'F'))
+}
+
+struct ThreadCsprng {
+    cipher: Aes128,
+    counter: u128,
+    remaining_blocks: u32,
+}
+
+impl ThreadCsprng {
+    const RESEED_BLOCKS: u32 = 65_536;
+
+    fn seeded() -> Self {
+        let mut seed = [0u8; 32];
+        crate::os_rng::OsRng.fill_bytes(&mut seed);
+        let cipher = Aes128::new(GenericArray::from_slice(&seed[..16]));
+        let counter = u128::from_le_bytes(seed[16..32].try_into().expect("16-byte counter"));
+        Self {
+            cipher,
+            counter,
+            remaining_blocks: Self::RESEED_BLOCKS,
+        }
+    }
+
+    fn next_uuid_v4_header(&mut self) -> HeaderValue {
+        if self.remaining_blocks == 0 {
+            *self = Self::seeded();
+        }
+        self.remaining_blocks -= 1;
+        self.counter = self.counter.wrapping_add(1);
+        let mut block = GenericArray::clone_from_slice(&self.counter.to_le_bytes());
+        self.cipher.encrypt_block(&mut block);
+        let mut bytes: [u8; 16] = block.into();
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = [b'-'; 36];
+        let mut out_idx = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            if matches!(i, 4 | 6 | 8 | 10) {
+                out_idx += 1;
+            }
+            out[out_idx] = HEX[(byte >> 4) as usize];
+            out[out_idx + 1] = HEX[(byte & 0x0f) as usize];
+            out_idx += 2;
+        }
+        HeaderValue::from_bytes(&out).expect("ASCII UUID v4 is a valid header")
+    }
+}
+
+thread_local! {
+    static CORRELATION_RNG: RefCell<ThreadCsprng> = RefCell::new(ThreadCsprng::seeded());
+}
+
 pub(crate) fn correlation_id(headers: &HeaderMap) -> HeaderValue {
     let mut values = headers.get_all(CORRELATION_HEADER).iter();
     if let Some(value) = values.next()
@@ -277,7 +366,7 @@ pub(crate) fn correlation_id(headers: &HeaderMap) -> HeaderValue {
     {
         return value.clone();
     }
-    HeaderValue::from_str(&Uuid::new_v4().to_string()).expect("UUID is a valid header")
+    CORRELATION_RNG.with(|rng| rng.borrow_mut().next_uuid_v4_header())
 }
 
 fn valid_correlation_id(value: &str) -> bool {

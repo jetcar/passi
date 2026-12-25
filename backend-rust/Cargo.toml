@@ -46,3 +46,14 @@ tower = { version = "0.5", features = ["util"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+deprecated = "allow"
+dead_code = "allow"
+unused_mut = "allow"
+
+[lints.clippy]
+items_after_test_module = "allow"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+

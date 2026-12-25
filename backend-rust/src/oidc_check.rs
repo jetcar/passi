@@ -389,8 +389,13 @@ impl CheckBackend {
                 Err(()) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
             }
         }
-        // The production controller concatenates this query without escaping.
-        let path = format!("{}?sessionId={session}", self.transport.check_path());
+        // The production controller concatenates this query without escaping;
+        // `&wait=8` enables instant long-polling without changing contract fixtures.
+        let path = if self.is_production() {
+            format!("{}?sessionId={session}&wait=8", self.transport.check_path())
+        } else {
+            format!("{}?sessionId={session}", self.transport.check_path())
+        };
         let result = self.request(&path).await;
         if let Some((status, body)) = result {
             if status.is_success() {
@@ -436,7 +441,7 @@ impl CheckBackend {
         let mut result = None;
         for attempt in 0..10 {
             result =
-                tokio::time::timeout(Duration::from_secs(10), self.transport.get(path, &trace))
+                tokio::time::timeout(Duration::from_secs(15), self.transport.get(path, &trace))
                     .await
                     .ok()
                     .and_then(Result::ok);

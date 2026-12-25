@@ -446,6 +446,7 @@ async fn start(
                 let notifier = Arc::clone(notifier);
                 let device_token = device_token.to_owned();
                 let redis = state.redis.clone();
+                let waiters = Arc::clone(&state.waiters);
                 let timeout = state.timeout;
                 let session = session.clone();
                 tokio::spawn(async move {
@@ -453,7 +454,7 @@ async fn start(
                     tokio::time::sleep(Duration::from_secs(3)).await;
                     if let Err(error) = notifier.send(&device_token, "Passi login", &payload).await
                     {
-                        mark_session_error(redis, timeout, session, error).await;
+                        mark_session_error(redis, waiters, timeout, session, error).await;
                     }
                 });
             }
@@ -490,6 +491,7 @@ async fn record_notification(directory: PathBuf, record: Vec<u8>) -> Result<(), 
 
 async fn mark_session_error(
     redis: crate::redis_store::RedisStore,
+    waiters: Arc<crate::http_sessions::SessionWaiters>,
     timeout: Duration,
     session: crate::sessions::SessionTempRecord,
     error: String,
@@ -501,6 +503,7 @@ async fn mark_session_error(
     current.status = Some(3);
     current.error_message = Some(crate::firebase_push::truncate_error(&error));
     let _ = redis.put(&key, &current, timeout).await;
+    waiters.notify(session.guid);
 }
 
 #[cfg(test)]

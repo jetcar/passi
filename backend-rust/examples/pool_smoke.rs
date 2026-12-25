@@ -1,3 +1,5 @@
+use passi_backend::observability;
+
 #[allow(dead_code)]
 #[path = "../src/pg_pool.rs"]
 mod pg_pool;

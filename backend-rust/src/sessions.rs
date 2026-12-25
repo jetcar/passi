@@ -216,7 +216,8 @@ impl<'a> SessionsRepository<'a> {
             .filter(|id| !id.is_empty())
             .map(|id| active_device_key(id))
             .collect();
-        // Legacy order: Redis first (session + active-device index pipelined in 1 RTT).
+        // Pending sessions live purely in Redis (session + active-device index pipelined in 1 RTT);
+        // PostgreSQL `"Sessions"` is only written once a session is cryptographically verified.
         self.redis
             .put_session_and_devices(
                 &session_key(session.guid),
@@ -226,9 +227,6 @@ impl<'a> SessionsRepository<'a> {
                 self.timeout,
             )
             .await?;
-        self.postgres.execute(
-            r#"INSERT INTO "Sessions" ("Guid","UserId","ExpirationTime","Status","SignedHashNew","CreationTime","ModifiedTime","ModifiedById") VALUES ($1,$2,$3,NULL,NULL,$5,$5,$4)"#,
-            &[&session.guid,&session.user_id,&session.expiration_time,&self.actor,&Utc::now()]).await?;
         Ok(session)
     }
 
@@ -246,14 +244,18 @@ impl<'a> SessionsRepository<'a> {
         let Some(mut session) = self.check(guid).await? else {
             return Ok(());
         };
+        let was_persisted = session.status == Some(2);
         session.status = Some(1);
-        // Legacy cancellation refreshes TTL and keeps the original expiry and signature fields.
+        // Cancellation refreshes Redis TTL and only updates PostgreSQL if the session
+        // had already been verified and persisted to `"Sessions"`.
         self.redis
             .put(&session_key(session.guid), &session, self.timeout)
             .await?;
-        self.postgres.execute(
-            r#"UPDATE "Sessions" SET "Status"=1,"ModifiedTime"=$3,"ModifiedById"=$2 WHERE "Guid"=$1 AND "Status" IS DISTINCT FROM 1"#,
-            &[&guid,&self.actor,&Utc::now()]).await?;
+        if was_persisted {
+            self.postgres.execute(
+                r#"UPDATE "Sessions" SET "Status"=1,"ModifiedTime"=$3,"ModifiedById"=$2 WHERE "Guid"=$1 AND "Status" IS DISTINCT FROM 1"#,
+                &[&guid,&self.actor,&Utc::now()]).await?;
+        }
         Ok(())
     }
 
@@ -269,10 +271,16 @@ impl<'a> SessionsRepository<'a> {
         if session.status == Some(1) {
             return Ok(());
         }
-        // Legacy verification has the opposite order: SQL first, then Redis.
+        let created_at = chrono::Duration::from_std(self.timeout)
+            .ok()
+            .and_then(|d| session.expiration_time.checked_sub_signed(d))
+            .unwrap_or(session.expiration_time);
+        let now = Utc::now();
+        // Persist to PostgreSQL `"Sessions"` on cryptographic verification (SQL-first,
+        // with ON CONFLICT DO UPDATE for idempotency and pre-existing rows).
         self.postgres.execute(
-            r#"UPDATE "Sessions" SET "Status"=2,"SignedHashNew"=$2,"ModifiedTime"=$4,"ModifiedById"=$3 WHERE "Guid"=$1 AND ("Status" IS DISTINCT FROM 2 OR "SignedHashNew" IS DISTINCT FROM $2)"#,
-            &[&guid,&signed_hash,&self.actor,&Utc::now()]).await?;
+            r#"INSERT INTO "Sessions" ("Guid","UserId","ExpirationTime","Status","SignedHashNew","CreationTime","ModifiedTime","ModifiedById") VALUES ($1,$2,$3,2,$4,$5,$6,$7) ON CONFLICT ("Guid") DO UPDATE SET "Status"=2,"SignedHashNew"=EXCLUDED."SignedHashNew","ModifiedTime"=EXCLUDED."ModifiedTime","ModifiedById"=EXCLUDED."ModifiedById" WHERE "Sessions"."Status" IS DISTINCT FROM 2 OR "Sessions"."SignedHashNew" IS DISTINCT FROM EXCLUDED."SignedHashNew""#,
+            &[&guid,&session.user_id,&session.expiration_time,&signed_hash,&created_at,&now,&self.actor]).await?;
         session.public_cert_thumbprint = public_cert_thumbprint.map(str::to_owned);
         session.status = Some(2);
         self.redis

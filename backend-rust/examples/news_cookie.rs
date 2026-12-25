@@ -1,4 +1,8 @@
 #[allow(dead_code)]
+#[path = "../src/os_rng.rs"]
+mod os_rng;
+
+#[allow(dead_code)]
 #[path = "../src/admin_cookie.rs"]
 mod admin_cookie;
 

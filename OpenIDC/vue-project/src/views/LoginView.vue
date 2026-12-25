@@ -154,6 +154,7 @@
                 }
             },
             async fetchCheck() {
+                const startedAt = Date.now()
                 const request = new AbortController()
                 this.activeRequest = request
                 const query = this.authorizationQuery()
@@ -176,7 +177,8 @@
                             window.location.href = result.redirect_url
                         }
                         else if (result.continue) {
-                            this.timer = setTimeout(() => this.fetchCheck(), 1000)
+                            const nextDelayMs = Date.now() - startedAt >= 1000 ? 150 : 1000
+                            this.timer = setTimeout(() => this.fetchCheck(), nextDelayMs)
                         }
                         else {
                             this.errorMessage = this.$t('login.errors.invalidResponse')

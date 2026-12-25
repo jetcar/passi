@@ -27,7 +27,7 @@ FROM alpine:3.25
 ARG OS_PATCH_RUN_ID=local
 RUN echo "os-patch-run=${OS_PATCH_RUN_ID}" >/dev/null \
     && apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates curl \
+    && apk add --no-cache ca-certificates curl mimalloc2 \
     && adduser -D -u 1001 appuser
 
 WORKDIR /app
@@ -37,6 +37,7 @@ COPY OpenIDC/wwwroot ./openidc
 COPY --from=webui /web/OpenIDC/wwwroot ./openidc
 COPY --from=webui /web/WebApp/wwwroot ./webapp
 
+ENV LD_PRELOAD=/usr/lib/libmimalloc.so.2
 ENV PASSI_RUST_LISTEN=0.0.0.0:5088
 ENV PASSI_OIDC_WWWROOT=/app/openidc
 USER appuser

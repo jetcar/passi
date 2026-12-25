@@ -291,6 +291,10 @@ pub(crate) fn is_routine_poll_path(path: &str) -> bool {
     let trimmed = path.strip_suffix('/').unwrap_or(path);
     trimmed.eq_ignore_ascii_case("/passiapi/api/smarthome/agent/exchange")
         || trimmed.eq_ignore_ascii_case("/passiapi/api/smarthome/agent/exchange-schedule")
+        || trimmed.eq_ignore_ascii_case("/passiapi/api/auth/check")
+        || trimmed.eq_ignore_ascii_case("/api/auth/check")
+        || trimmed.eq_ignore_ascii_case("/passiapi/api/auth/getactivesession")
+        || trimmed.eq_ignore_ascii_case("/api/auth/getactivesession")
 }
 
 pub(crate) fn is_static_asset_path(path: &str) -> bool {

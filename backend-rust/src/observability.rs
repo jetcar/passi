@@ -368,8 +368,28 @@ async fn run_request_with_context(
     response
 }
 
+fn is_auth_check_path(path: &str) -> bool {
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    trimmed.eq_ignore_ascii_case("/passiapi/api/auth/check")
+        || trimmed.eq_ignore_ascii_case("/api/auth/check")
+}
+
+fn is_auth_poll_tick(path: &str, status: u16, latency_ms: u64) -> bool {
+    if status >= 500 || latency_ms >= 5_000 {
+        return false;
+    }
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    (is_auth_check_path(trimmed) && status == 400)
+        || ((trimmed.eq_ignore_ascii_case("/passiapi/api/auth/getactivesession")
+            || trimmed.eq_ignore_ascii_case("/api/auth/getactivesession"))
+            && status == 200)
+}
+
 fn should_suppress_request_log(path: &str, status: u16, latency_ms: u64) -> bool {
-    if status >= 400 || latency_ms >= 500 {
+    if is_auth_poll_tick(path, status, latency_ms) {
+        return true;
+    }
+    if is_auth_check_path(path) || status >= 400 || latency_ms >= 500 {
         return false;
     }
     crate::cloud_trace::is_health_or_status_path(path)
@@ -1106,6 +1126,29 @@ mod tests {
             "/passiapi/api/auth/start",
             200,
             4
+        ));
+
+        // Suppress routine pending auth/check (400) and getactivesession (200) ticks,
+        // while keeping completed auth/check (200) and server errors visible.
+        assert!(should_suppress_request_log(
+            "/passiapi/api/auth/check",
+            400,
+            450
+        ));
+        assert!(should_suppress_request_log(
+            "/passiapi/api/auth/getactivesession",
+            200,
+            600
+        ));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/auth/check",
+            200,
+            10
+        ));
+        assert!(!should_suppress_request_log(
+            "/passiapi/api/auth/check",
+            500,
+            10
         ));
     }
 

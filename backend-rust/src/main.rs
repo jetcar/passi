@@ -1,3 +1,4 @@
+use axum::serve::ListenerExt;
 use passi_backend::{
     http, http_sessions::SessionHttpState, postgres_store::PostgresStore, redis_store::RedisStore,
 };
@@ -80,11 +81,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     eprintln!("PostgreSQL connection closed with an error");
                 }
             });
-            let redis = RedisStore::connect(&redis_url)
-                .await
-                .map_err(|_| "Redis connection failed")?;
+            let read_pool = passi_backend::pg_pool::DbPool::connect(
+                &postgres_url,
+                passi_backend::pg_pool::pool_size(),
+            )
+            .await
+            .map_err(|_| "PostgreSQL pool connection failed")?;
+            let redis = RedisStore::connect_pooled(
+                &redis_url,
+                passi_backend::redis_store::redis_pool_size(),
+            )
+            .await
+            .map_err(|_| "Redis connection failed")?;
             let mut state = SessionHttpState::new(
-                PostgresStore::new(client),
+                PostgresStore::new(client).with_pool(read_pool),
                 redis,
                 Duration::from_secs(seconds),
             )?
@@ -283,7 +293,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::try_join!(
             async {
                 axum::serve(
-                    listener,
+                    listener.tap_io(|tcp| {
+                        let _ = tcp.set_nodelay(true);
+                    }),
                     application.into_make_service_with_connect_info::<SocketAddr>(),
                 )
                 .with_graceful_shutdown(shutdown())
@@ -302,7 +314,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     } else {
         axum::serve(
-            listener,
+            listener.tap_io(|tcp| {
+                let _ = tcp.set_nodelay(true);
+            }),
             application.into_make_service_with_connect_info::<SocketAddr>(),
         )
         .with_graceful_shutdown(shutdown())

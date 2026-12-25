@@ -157,7 +157,7 @@ where
     .await
 }
 
-pub(crate) fn pool_size() -> usize {
+pub fn pool_size() -> usize {
     std::env::var("PASSI_DB_POOL_SIZE")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
@@ -179,14 +179,14 @@ impl PooledClient {
     }
 }
 
-pub(crate) struct DbPool {
+pub struct DbPool {
     config: Config,
     clients: Arc<Mutex<Vec<PooledClient>>>,
     permits: Arc<Semaphore>,
 }
 
 impl DbPool {
-    pub(crate) async fn connect(url: &str, size: usize) -> Result<Self, ConnectError> {
+    pub async fn connect(url: &str, size: usize) -> Result<Self, ConnectError> {
         let config: Config = url.parse()?;
         let size = size.clamp(1, 64);
         let mut clients = Vec::with_capacity(size);
@@ -238,6 +238,18 @@ impl DbPool {
         guard
     }
 
+    pub(crate) async fn query<T>(
+        &self,
+        statement: &T,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, Error>
+    where
+        T: ?Sized + TraceableStatement,
+    {
+        let guard = self.lock().await;
+        guard.query(statement, params).await
+    }
+
     pub(crate) async fn query_opt<T>(
         &self,
         statement: &T,
@@ -282,7 +294,6 @@ pub(crate) struct DbGuard {
 }
 
 impl DbGuard {
-    #[allow(dead_code)]
     pub(crate) async fn query<T>(
         &self,
         statement: &T,

@@ -16,7 +16,6 @@ use serde::Serialize;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, io::Write, path::PathBuf, sync::Arc, time::Duration};
-use tokio_postgres::Row;
 use uuid::Uuid;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -27,23 +26,11 @@ enum NotificationTarget {
     Production(Arc<crate::firebase_push::FirebaseNotifier>),
 }
 
-#[derive(Clone)]
 struct Device {
     id: i64,
     identifier: Option<String>,
     token: Option<String>,
     link: Option<i64>,
-}
-
-impl Device {
-    fn from_row(row: Row, link: Option<i64>) -> Result<Self, Error> {
-        Ok(Self {
-            id: row.try_get("Id")?,
-            identifier: row.try_get("DeviceId")?,
-            token: row.try_get("NotificationToken")?,
-            link,
-        })
-    }
 }
 
 const DEFAULT_EMAIL_BURST_LIMIT: u32 = 3;
@@ -89,49 +76,56 @@ fn rate_limited_response(retry: Duration, headers: &HeaderMap) -> Response {
     response
 }
 
-async fn check_start_rate_limits(
+enum AdmissionDecision {
+    Proceed,
+    Denied(Response),
+    CachedUnknownUser,
+}
+
+async fn check_start_admission_and_cache(
     state: &SessionHttpState,
     email_key_hash: &str,
+    unknown_user_key: &str,
     headers: &HeaderMap,
-) -> Option<Response> {
-    if let Some(ip) = client_ip_from_headers(headers) {
-        let ip_limit = rate_limit_setting("PASSI_START_IP_LIMIT", DEFAULT_IP_LIMIT);
-        if ip_limit > 0 {
-            let key = format!("passi_webapi.RateLimit.Start.Ip.{ip}");
-            if let Ok((false, retry)) = state
-                .redis
-                .try_acquire_fixed_window(&key, ip_limit, IP_WINDOW)
-                .await
-            {
-                return Some(rate_limited_response(retry, headers));
-            }
-        }
-    }
+) -> AdmissionDecision {
+    let (ip_key, ip_limit) = match client_ip_from_headers(headers) {
+        Some(ip) => (
+            format!("passi_webapi.RateLimit.Start.Ip.{ip}"),
+            rate_limit_setting("PASSI_START_IP_LIMIT", DEFAULT_IP_LIMIT),
+        ),
+        None => (String::new(), 0),
+    };
     let burst_limit =
         rate_limit_setting("PASSI_START_EMAIL_BURST_LIMIT", DEFAULT_EMAIL_BURST_LIMIT);
-    if burst_limit > 0 {
-        let key = format!("passi_webapi.RateLimit.Start.EmailBurst.{email_key_hash}");
-        if let Ok((false, retry)) = state
-            .redis
-            .try_acquire_fixed_window(&key, burst_limit, EMAIL_BURST_WINDOW)
-            .await
-        {
-            return Some(rate_limited_response(retry, headers));
-        }
-    }
+    let burst_key = format!("passi_webapi.RateLimit.Start.EmailBurst.{email_key_hash}");
     let window_limit =
         rate_limit_setting("PASSI_START_EMAIL_WINDOW_LIMIT", DEFAULT_EMAIL_WINDOW_LIMIT);
-    if window_limit > 0 {
-        let key = format!("passi_webapi.RateLimit.Start.EmailWindow.{email_key_hash}");
-        if let Ok((false, retry)) = state
-            .redis
-            .try_acquire_fixed_window(&key, window_limit, EMAIL_LONG_WINDOW)
-            .await
-        {
-            return Some(rate_limited_response(retry, headers));
+    let window_key = format!("passi_webapi.RateLimit.Start.EmailWindow.{email_key_hash}");
+
+    match state
+        .redis
+        .check_start_admission(
+            &ip_key,
+            ip_limit,
+            IP_WINDOW,
+            &burst_key,
+            burst_limit,
+            EMAIL_BURST_WINDOW,
+            &window_key,
+            window_limit,
+            EMAIL_LONG_WINDOW,
+            unknown_user_key,
+        )
+        .await
+    {
+        Ok(crate::redis_store::StartAdmission::RateLimited(retry)) => {
+            AdmissionDecision::Denied(rate_limited_response(retry, headers))
         }
+        Ok(crate::redis_store::StartAdmission::UnknownUserCached) => {
+            AdmissionDecision::CachedUnknownUser
+        }
+        Ok(crate::redis_store::StartAdmission::Allowed) | Err(_) => AdmissionDecision::Proceed,
     }
-    None
 }
 
 async fn decoy_start_response(
@@ -211,46 +205,100 @@ async fn start(
         .as_deref()
         .ok_or("Missing validated username")?;
     let email_key_hash = upper_hex(&Sha256::digest(username.to_ascii_lowercase().as_bytes()));
-    if let Some(response) = check_start_rate_limits(state, &email_key_hash, headers).await {
-        return Ok(response);
-    }
     let unknown_user_key = format!("passi_webapi.AuthStart.UnknownUser.{email_key_hash}");
-    if matches!(
-        state.redis.get::<bool>(&unknown_user_key).await,
-        Ok(Some(true))
-    ) {
-        return decoy_start_response(state, &input, headers).await;
+    match check_start_admission_and_cache(state, &email_key_hash, &unknown_user_key, headers).await
+    {
+        AdmissionDecision::Denied(response) => return Ok(response),
+        AdmissionDecision::CachedUnknownUser => {
+            return decoy_start_response(state, &input, headers).await;
+        }
+        AdmissionDecision::Proceed => {}
     }
-    let client = state.postgres.client();
-    let user = client.query_opt(r#"SELECT u."Id",u."Guid",u."DeviceId",EXISTS(SELECT 1 FROM "Certificates" c WHERE c."UserId"=u."Id") AS certificates FROM "Users" u WHERE u."EmailHash"=$1 LIMIT 1"#, &[&username]).await?;
-    let Some(user) = user else {
+
+    // Single pooled SQL query fetches user identity, certificate presence, linked devices,
+    // and primary device together instead of 4 sequential round-trips.
+    let rows = state
+        .postgres
+        .query(
+            r#"WITH u AS (
+                SELECT "Id", "Guid", "EmailHash", "DeviceId",
+                       EXISTS(SELECT 1 FROM "Certificates" c WHERE c."UserId" = "Users"."Id") AS certificates
+                FROM "Users"
+                WHERE "EmailHash" = $1
+                LIMIT 1
+            )
+            SELECT
+                u."Id" AS user_id,
+                u."Guid" AS user_guid,
+                u."EmailHash" AS email_hash,
+                u.certificates AS has_certificates,
+                dev.kind AS row_kind,
+                dev.link_id AS link_id,
+                dev.device_pk AS device_pk,
+                dev.device_identifier AS device_identifier,
+                dev.notification_token AS notification_token
+            FROM u
+            LEFT JOIN LATERAL (
+                SELECT 1::int AS kind, l."Id" AS link_id, d."Id" AS device_pk, d."DeviceId" AS device_identifier, d."NotificationToken" AS notification_token
+                FROM "UserDevices" l
+                JOIN "Devices" d ON d."Id" = l."DeviceId"
+                WHERE l."UserId" = u."Id"
+                UNION ALL
+                SELECT 2::int AS kind, NULL::bigint AS link_id, p."Id" AS device_pk, p."DeviceId" AS device_identifier, p."NotificationToken" AS notification_token
+                FROM "Devices" p
+                WHERE u."DeviceId" IS NOT NULL AND p."Id" = u."DeviceId"
+            ) dev ON TRUE
+            ORDER BY dev.kind NULLS FIRST, dev.link_id NULLS LAST"#,
+            &[&username],
+        )
+        .await?;
+
+    let Some(first_row) = rows.first() else {
         let _ = state
             .redis
             .put(&unknown_user_key, &true, UNKNOWN_USER_CACHE_TTL)
             .await;
         return decoy_start_response(state, &input, headers).await;
     };
-    let user_id: i64 = user.try_get("Id")?;
-    let account_guid: Uuid = user.try_get("Guid")?;
-    let primary_id: Option<i64> = user.try_get("DeviceId")?;
-    // Keep a deterministic link-key order; duplicate selection is covered by the HTTP contract.
-    let rows = client.query(r#"SELECT d.*,l."Id" AS link_id FROM "UserDevices" l JOIN "Devices" d ON d."Id"=l."DeviceId" WHERE l."UserId"=$1 ORDER BY l."Id""#, &[&user_id]).await?;
+    let user_id: i64 = first_row.try_get("user_id")?;
+    let account_guid: Uuid = first_row.try_get("user_guid")?;
+    let email_hash: Option<String> = first_row.try_get("email_hash")?;
+    let has_certificates: bool = first_row.try_get("has_certificates")?;
+
     let mut links = Vec::new();
-    for row in rows {
-        let link = row.try_get("link_id")?;
-        links.push(Device::from_row(row, Some(link))?);
+    let mut raw_primary: Option<(i64, Option<String>, Option<String>)> = None;
+    for row in &rows {
+        match row.try_get::<_, Option<i32>>("row_kind")? {
+            Some(1) => {
+                links.push(Device {
+                    id: row.try_get("device_pk")?,
+                    identifier: row.try_get("device_identifier")?,
+                    token: row.try_get("notification_token")?,
+                    link: row.try_get("link_id")?,
+                });
+            }
+            Some(2) => {
+                raw_primary = Some((
+                    row.try_get("device_pk")?,
+                    row.try_get("device_identifier")?,
+                    row.try_get("notification_token")?,
+                ));
+            }
+            _ => {}
+        }
     }
-    let primary = if let Some(id) = primary_id {
-        let row = client
-            .query_opt(r#"SELECT * FROM "Devices" WHERE "Id"=$1"#, &[&id])
-            .await?;
-        row.map(|row| Device::from_row(row, links.iter().find(|d| d.id == id).and_then(|d| d.link)))
-            .transpose()?
-    } else {
-        None
-    };
+    let primary = raw_primary.map(|(pk, identifier, token)| {
+        let link = links.iter().find(|d| d.id == pk).and_then(|d| d.link);
+        Device {
+            id: pk,
+            identifier,
+            token,
+            link,
+        }
+    });
+
     let mut identifiers = HashSet::new();
-    let mut registered: Vec<_> = links
+    let mut registered: Vec<Device> = links
         .into_iter()
         .filter(|d| {
             d.identifier
@@ -264,9 +312,14 @@ async fn start(
             .as_deref()
             .is_some_and(|id| !blank(id) && identifiers.insert(id.to_owned()))
     {
-        registered.push(device.clone());
+        registered.push(Device {
+            id: device.id,
+            identifier: device.identifier.clone(),
+            token: device.token.clone(),
+            link: device.link,
+        });
     }
-    if !user.try_get::<_, bool>("certificates")? || registered.is_empty() {
+    if !has_certificates || registered.is_empty() {
         return decoy_start_response(state, &input, headers).await;
     }
     let color = match input.check_color {
@@ -276,26 +329,29 @@ async fn start(
         4 => "yellow".to_owned(),
         other => other.to_string(),
     };
-    let repository = SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None)?;
-    let session = crate::observability::trace_span(
-        "auth.start.begin_session",
-        repository.begin(&BeginSession {
-            username: username.to_owned(),
-            client_id: input.client_id.clone(),
-            random_string: input.random_string,
-            color: Some(color),
-            return_url: input.return_url.clone(),
-            check_number: input.check_number,
-        }),
-    )
-    .await?;
     let device_ids: Vec<&str> = registered
         .iter()
         .filter_map(|d| d.identifier.as_deref().filter(|id| !blank(id)))
         .collect();
-    let _ = repository
-        .cache_active_for_devices(&device_ids, session.guid)
-        .await;
+    let repository = SessionsRepository::new(&state.postgres, &state.redis, state.timeout, None)?;
+    let session = crate::observability::trace_span(
+        "auth.start.begin_session",
+        repository.begin_resolved(
+            user_id,
+            account_guid,
+            email_hash,
+            &BeginSession {
+                username: username.to_owned(),
+                client_id: input.client_id.clone(),
+                random_string: input.random_string,
+                color: Some(color),
+                return_url: input.return_url.clone(),
+                check_number: input.check_number,
+            },
+            &device_ids,
+        ),
+    )
+    .await?;
     let host = input.return_url.as_deref().map(return_host);
     let api_base_url = match &target {
         NotificationTarget::Contract(_) => "https://contract.example/passiapi",

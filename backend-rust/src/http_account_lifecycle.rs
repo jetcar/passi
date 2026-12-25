@@ -173,7 +173,7 @@ pub(crate) async fn confirm(state: &SessionHttpState, body: Body, headers: &Head
 }
 async fn confirmation(state: &SessionHttpState, username: &str, code: &str) -> Result<bool, Error> {
     // Validation precedes the transaction and does not check purpose or age.
-    let row=state.postgres.client().query_opt(r#"SELECT i."TryCount" FROM "Invitations" i JOIN "Users" u ON u."Id"=i."UserId" WHERE u."EmailHash"=$1 AND i."Code"=$2 AND i."IsConfirmed"=FALSE LIMIT 1"#,&[&username,&code]).await?;
+    let row=state.postgres.query_opt(r#"SELECT i."TryCount" FROM "Invitations" i JOIN "Users" u ON u."Id"=i."UserId" WHERE u."EmailHash"=$1 AND i."Code"=$2 AND i."IsConfirmed"=FALSE LIMIT 1"#,&[&username,&code]).await?;
     let count = row
         .map(|r| r.try_get::<_, Option<i32>>(0))
         .transpose()?

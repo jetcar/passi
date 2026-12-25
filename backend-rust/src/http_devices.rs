@@ -41,7 +41,7 @@ async fn list(
     // One statement keeps ownership and eager-loaded membership in the same SQL
     // snapshot. A left-join sentinel distinguishes an owned empty account from an
     // ownership failure without a second check or a primary-device fallback.
-    let rows = state.postgres.client().query(
+    let rows = state.postgres.query(
         r#"SELECT d."Id",d."DeviceId",d."Platform",d."CreationTime"
         FROM (SELECT u."Id" FROM "Users" u WHERE u."Guid"=$1 AND EXISTS
             (SELECT 1 FROM "Certificates" c WHERE c."UserId"=u."Id" AND c."Thumbprint"=$2) LIMIT 1) u

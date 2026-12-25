@@ -359,6 +359,29 @@ class BackendServicesIntegrationTests : CoroutineViewModelTest() {
     }
 
     @Test
+    fun authSessionPollPendingSessionSkipsSyncAccountsRoundTrip() = runViewModelTest {
+        val accountId = UUID.fromString("4eeb9825-3028-4389-ac41-b6690b0edb9e")
+        val accountsRepository = confirmedAccountsRepository()
+        val providersRepository = providersRepositoryWithTestServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(buildSessionJson(accountId, confirmationNumber = 77)))
+
+        val result = BackendAuthSessionService(
+            apiClient = apiClient,
+            accountsRepository = accountsRepository,
+            providersRepository = providersRepository,
+            signer = Pkcs12AccountSigner(),
+            biometricCertificateService = FakeBiometricCertificateService(),
+            deviceIdProvider = { "device-1" },
+        ).pollPendingSession()
+
+        val onlyRequest = server.takeRequest()
+        assertThat(server.requestCount).isEqualTo(1)
+        assertThat(onlyRequest.path).isEqualTo("/api/Auth/GetActiveSession")
+        assertThat(result.isSuccess).isTrue()
+        assertThat(result.getOrNull()?.confirmationNumber).isEqualTo(77)
+    }
+
+    @Test
     fun authSessionAuthorizePostsSignedHashToAuthorizeEndpoint() = runViewModelTest {
         val cert = BouncyCastleCertificateGenerator().generate("user@example.com", "1234")
         val accountId = UUID.fromString("4eeb9825-3028-4389-ac41-b6690b0edb9e")

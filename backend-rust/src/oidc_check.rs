@@ -390,9 +390,12 @@ impl CheckBackend {
             }
         }
         // The production controller concatenates this query without escaping;
-        // `&wait=8` enables instant long-polling without changing contract fixtures.
+        // `&wait=25` keeps a single check alive while the user approves in the Passi app.
         let path = if self.is_production() {
-            format!("{}?sessionId={session}&wait=8", self.transport.check_path())
+            format!(
+                "{}?sessionId={session}&wait=25",
+                self.transport.check_path()
+            )
         } else {
             format!("{}?sessionId={session}", self.transport.check_path())
         };
@@ -441,7 +444,7 @@ impl CheckBackend {
         let mut result = None;
         for attempt in 0..10 {
             result =
-                tokio::time::timeout(Duration::from_secs(15), self.transport.get(path, &trace))
+                tokio::time::timeout(Duration::from_secs(28), self.transport.get(path, &trace))
                     .await
                     .ok()
                     .and_then(Result::ok);

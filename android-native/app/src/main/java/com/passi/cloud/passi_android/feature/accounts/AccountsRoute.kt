@@ -58,7 +58,7 @@ import com.passi.cloud.passi_android.localization.asString
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
-private const val FOREGROUND_POLL_INTERVAL_MS = 5_000L
+private const val FOREGROUND_POLL_INTERVAL_MS = 2_000L
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -98,7 +98,7 @@ fun AccountsRoute(
 
     LaunchedEffect(notificationOpenRequest) {
         if (notificationOpenRequest > 0L) {
-            viewModel.sync(onOpenPendingSession)
+            viewModel.openPendingFromNotification(onOpenPendingSession)
         }
     }
 

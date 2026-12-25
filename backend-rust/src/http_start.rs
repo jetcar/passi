@@ -450,8 +450,7 @@ async fn start(
                 let timeout = state.timeout;
                 let session = session.clone();
                 tokio::spawn(async move {
-                    // Match the legacy fire-and-forget dispatcher.
-                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    // Session is already committed to Redis above; dispatch FCM push immediately.
                     if let Err(error) = notifier.send(&device_token, "Passi login", &payload).await
                     {
                         mark_session_error(redis, waiters, timeout, session, error).await;

@@ -65,6 +65,7 @@ class PassiApiClient(
                 doOutput = payload != null
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "PassiAndroid/1.0")
             }
 
             try {
@@ -91,13 +92,12 @@ class PassiApiClient(
                 val durationMs = System.currentTimeMillis() - startedAtMs
                 val mappedMessage = mapNetworkErrorMessage(error)
                 log("[$requestId] !! ${error.javaClass.simpleName} after ${durationMs}ms")
+                connection.disconnect()
                 ApiResult(
                     isSuccessful = false,
                     statusCode = 0,
                     body = gson.toJson(ApiErrorResponse(errors = mappedMessage)),
                 )
-            } finally {
-                connection.disconnect()
             }
         }
     }

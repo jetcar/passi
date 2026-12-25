@@ -74,31 +74,70 @@ class BackendAuthSessionService(
                 }
             }
 
-            val pendingSessionResult = apiClient.postJson(
-                baseUrl = provider.baseUrl,
-                path = provider.apiPaths.checkForStartedSessions,
-                payload = GetAllSessionRequestDto(deviceId = deviceId),
-            )
-
-            if (pendingSessionResult.isSuccessful && pendingSessionResult.body.isNotBlank() && pendingSessionResult.body != "null") {
-                val sessionDto = runCatching {
-                    gson.fromJson(pendingSessionResult.body, NotificationDto::class.java)
-                }.getOrNull()
-
-                if (sessionDto != null) {
-                    val session = runCatching { sessionDto.toDomain() }
-                        .getOrElse { error ->
-                            return Result.failure(
-                                IllegalStateException(
-                                    "Failed to parse pending session response: ${error.message.orEmpty()}",
-                                )
-                            )
-                        }
-                    return Result.success(session)
-                }
+            val pendingSession = fetchPendingSessionForProvider(provider.baseUrl, provider.apiPaths.checkForStartedSessions, deviceId)
+                .getOrElse { error -> return Result.failure(error) }
+            if (pendingSession != null) {
+                return Result.success(pendingSession)
             }
         }
 
+        return Result.success(null)
+    }
+
+    override suspend fun pollPendingSession(): Result<NotificationSession?> {
+        val accounts = accountsRepository.getAccounts()
+        if (accounts.isEmpty()) {
+            return Result.success(null)
+        }
+
+        val providers = providersRepository.getProviders()
+        val deviceId = deviceIdProvider()
+        val visitedBaseUrls = HashSet<String>()
+
+        accounts.groupBy { it.providerId }.keys.forEach { providerId ->
+            val provider = providers.firstOrNull { it.id == providerId } ?: providers.firstOrNull { it.isDefault }
+                ?: return@forEach
+            if (!visitedBaseUrls.add(provider.baseUrl)) {
+                return@forEach
+            }
+            val pendingSession = fetchPendingSessionForProvider(provider.baseUrl, provider.apiPaths.checkForStartedSessions, deviceId)
+                .getOrElse { error -> return Result.failure(error) }
+            if (pendingSession != null) {
+                return Result.success(pendingSession)
+            }
+        }
+
+        return Result.success(null)
+    }
+
+    private suspend fun fetchPendingSessionForProvider(
+        baseUrl: String,
+        checkPath: String,
+        deviceId: String,
+    ): Result<NotificationSession?> {
+        val pendingSessionResult = apiClient.postJson(
+            baseUrl = baseUrl,
+            path = checkPath,
+            payload = GetAllSessionRequestDto(deviceId = deviceId),
+        )
+
+        if (pendingSessionResult.isSuccessful && pendingSessionResult.body.isNotBlank() && pendingSessionResult.body != "null") {
+            val sessionDto = runCatching {
+                gson.fromJson(pendingSessionResult.body, NotificationDto::class.java)
+            }.getOrNull()
+
+            if (sessionDto != null) {
+                val session = runCatching { sessionDto.toDomain() }
+                    .getOrElse { error ->
+                        return Result.failure(
+                            IllegalStateException(
+                                "Failed to parse pending session response: ${error.message.orEmpty()}",
+                            )
+                        )
+                    }
+                return Result.success(session)
+            }
+        }
         return Result.success(null)
     }
 

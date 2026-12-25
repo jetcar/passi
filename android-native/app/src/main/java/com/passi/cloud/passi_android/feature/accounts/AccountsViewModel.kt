@@ -89,6 +89,22 @@ class AccountsViewModel(
                 },
                 onPendingSession = onPendingSession,
                 surfaceErrors = true,
+                pollOnly = false,
+                skipIfLocked = false,
+            )
+        }
+    }
+
+    fun openPendingFromNotification(onPendingSession: () -> Unit) {
+        viewModelScope.launch {
+            runSync(
+                updateBusyState = { isBusy ->
+                    _uiState.value = _uiState.value.copy(isForegroundPolling = isBusy)
+                },
+                onPendingSession = onPendingSession,
+                surfaceErrors = true,
+                pollOnly = true,
+                skipIfLocked = false,
             )
         }
     }
@@ -105,6 +121,8 @@ class AccountsViewModel(
                 },
                 onPendingSession = onPendingSession,
                 surfaceErrors = false,
+                pollOnly = true,
+                skipIfLocked = true,
             )
         }
     }
@@ -113,14 +131,20 @@ class AccountsViewModel(
         updateBusyState: (Boolean) -> Unit,
         onPendingSession: () -> Unit,
         surfaceErrors: Boolean,
+        pollOnly: Boolean,
+        skipIfLocked: Boolean,
     ) {
-        if (syncMutex.isLocked) {
+        if (skipIfLocked && syncMutex.isLocked) {
             return
         }
 
         syncMutex.withLock {
             updateBusyState(true)
-            val result = authSessionService.syncAndPollPendingSession()
+            val result = if (pollOnly) {
+                authSessionService.pollPendingSession()
+            } else {
+                authSessionService.syncAndPollPendingSession()
+            }
             result.onSuccess { session ->
                 pendingSessionStore.save(session)
                 updateBusyState(false)

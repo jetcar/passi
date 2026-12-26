@@ -14,13 +14,13 @@ RUN npm run build
 
 FROM rust:1.98.1-alpine AS build
 
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache musl-dev cargo-auditable
 
 WORKDIR /src
 COPY backend-rust/Cargo.toml backend-rust/Cargo.lock ./
 COPY backend-rust/vendor ./vendor
 COPY backend-rust/src ./src
-RUN cargo build --release --locked
+RUN cargo auditable build --release --locked
 
 FROM alpine:3.25
 

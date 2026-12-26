@@ -14,7 +14,7 @@ const isLoggedIn = ref(false)
 const smartHomeAllowed = ref(false)
 const canManageUsers = ref(false)
 const loggingOut = ref(false)
-const webmailUrl = '/mailler'
+const webmailUrl = '/webmail'
 const { locale } = useI18n()
 const selectedLocale = computed({
     get: () => locale.value,
@@ -112,19 +112,61 @@ onUnmounted(() => {
 <template>
     <div id="app">
         <header class="main-header">
-            <nav ref="navbarRef" class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm">
+            <div class="passi-eco-bar">
+                <div class="container passi-eco-inner">
+                    <div class="passi-eco-left">
+                        <router-link to="/" class="passi-eco-brand" @click="closeMobileMenu">
+                            <i class="bi bi-fingerprint" aria-hidden="true"></i>
+                            <span>Passi</span>
+                        </router-link>
+                        <nav class="passi-eco-nav" aria-label="Passi Ecosystem">
+                            <router-link to="/" class="passi-eco-link active" aria-current="page">
+                                <i class="bi bi-shield-check" aria-hidden="true"></i>
+                                <span>Passi</span>
+                            </router-link>
+                            <a href="/smart-home" class="passi-eco-link">
+                                <i class="bi bi-house-heart" aria-hidden="true"></i>
+                                <span>SmartHome</span>
+                            </a>
+                            <a href="https://finance.passi.cloud/" class="passi-eco-link">
+                                <i class="bi bi-wallet2" aria-hidden="true"></i>
+                                <span>Finance</span>
+                            </a>
+                            <a :href="webmailUrl" class="passi-eco-link">
+                                <i class="bi bi-envelope-at" aria-hidden="true"></i>
+                                <span>Mail</span>
+                            </a>
+                        </nav>
+                    </div>
+
+                    <div class="passi-eco-right">
+                        <label class="visually-hidden" for="locale-selector">{{ $t('common.language') }}</label>
+                        <select id="locale-selector" v-model="selectedLocale" class="passi-eco-select"
+                                :aria-label="$t('accessibility.languageSelector')" @change="closeMobileMenu">
+                            <option v-for="option in localeOptions" :key="option.code" :value="option.code">
+                                {{ option.label }}
+                            </option>
+                        </select>
+                        <a v-if="!isLoggedIn" class="passi-eco-auth" :href="loginUrl">
+                            <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i>
+                            <span>{{ $t('navigation.login') }}</span>
+                        </a>
+                        <button v-else type="button" class="passi-eco-auth" :disabled="loggingOut" @click="logout">
+                            <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
+                            <span>{{ $t('navigation.logout') }}</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <nav ref="navbarRef" class="navbar navbar-expand-lg navbar-dark bg-dark shadow-sm sub-navbar">
                 <div class="container">
-                    <router-link to="/" class="navbar-brand d-flex align-items-center" @click="closeMobileMenu">
-                        <i class="bi bi-fingerprint me-2"></i>
-                        <span class="fw-bold">Passi</span>
-                    </router-link>
-                    
-                    <button ref="navbarTogglerRef" class="navbar-toggler" type="button" data-bs-toggle="collapse" 
-                            data-bs-target="#navbarNav" aria-controls="navbarNav" 
+                    <button ref="navbarTogglerRef" class="navbar-toggler ms-auto" type="button" data-bs-toggle="collapse"
+                            data-bs-target="#navbarNav" aria-controls="navbarNav"
                             aria-expanded="false" :aria-label="$t('navigation.toggle')">
                         <span class="navbar-toggler-icon"></span>
                     </button>
-                    
+
                     <div ref="navbarCollapseRef" class="collapse navbar-collapse" id="navbarNav" @click="onNavMenuClick">
                         <ul class="navbar-nav me-auto">
                             <li class="nav-item">
@@ -141,7 +183,7 @@ onUnmounted(() => {
                                 <router-link to="/products" class="nav-link pe-1" active-class="active">
                                     <i class="bi bi-box-seam me-1"></i>{{ $t('navigation.products') }}
                                 </router-link>
-                                <a class="nav-link dropdown-toggle dropdown-toggle-split ps-1" href="#" role="button" 
+                                <a class="nav-link dropdown-toggle dropdown-toggle-split ps-1" href="#" role="button"
                                    data-bs-toggle="dropdown" aria-expanded="false" :aria-label="$t('navigation.allProducts')">
                                 </a>
                                 <ul class="dropdown-menu">
@@ -162,12 +204,12 @@ onUnmounted(() => {
                                         </router-link>
                                     </li>
                                     <li>
-                                        <router-link to="/smart-home" class="dropdown-item">
+                                        <a href="/smart-home" class="dropdown-item">
                                             <i class="bi bi-house-heart me-2"></i>{{ $t('navigation.smartHome') }}
-                                        </router-link>
+                                        </a>
                                     </li>
                                     <li>
-                                        <a :href="webmailUrl" class="dropdown-item" target="_blank" rel="noopener noreferrer">
+                                        <a :href="webmailUrl" class="dropdown-item">
                                             <i class="bi bi-envelope-at me-2"></i>{{ $t('navigation.webmail') }}
                                         </a>
                                     </li>
@@ -209,9 +251,9 @@ onUnmounted(() => {
                                 </router-link>
                             </li>
                             <li class="nav-item" v-if="isLoggedIn && smartHomeAllowed">
-                                <router-link to="/smart-home" class="nav-link">
+                                <a href="/smart-home" class="nav-link">
                                     <i class="bi bi-house-heart me-1" aria-hidden="true"></i>{{ $t('navigation.smartHome') }}
-                                </router-link>
+                                </a>
                             </li>
                             <li class="nav-item" v-if="isLoggedIn">
                                 <router-link to="/OAuthApps" class="nav-link">
@@ -224,22 +266,12 @@ onUnmounted(() => {
                                 </router-link>
                             </li>
                         </ul>
-                        
+
                         <ul class="navbar-nav ms-auto">
                             <li class="nav-item">
                                 <router-link to="/about" class="nav-link">
                                     <i class="bi bi-info-circle me-1"></i>{{ $t('navigation.about') }}
                                 </router-link>
-                            </li>
-                            <li class="nav-item">
-                                <a href="https://finance.passi.cloud/" class="nav-link" target="_blank" rel="noopener noreferrer">
-                                    <i class="bi bi-wallet2 me-1"></i>Finance
-                                </a>
-                            </li>
-                            <li class="nav-item">
-                                <a :href="webmailUrl" class="nav-link" target="_blank" rel="noopener noreferrer">
-                                    <i class="bi bi-envelope-at me-1"></i>{{ $t('navigation.webmail') }}
-                                </a>
                             </li>
                             <li class="nav-item">
                                 <router-link to="/Contacts" class="nav-link">
@@ -250,25 +282,6 @@ onUnmounted(() => {
                                 <router-link to="/PrivacyPolicy" class="nav-link">
                                     <i class="bi bi-shield-lock me-1"></i>{{ $t('navigation.privacy') }}
                                 </router-link>
-                            </li>
-                            <li class="nav-item d-flex align-items-center px-2">
-                                <label class="visually-hidden" for="locale-selector">{{ $t('common.language') }}</label>
-                                <select id="locale-selector" v-model="selectedLocale" class="form-select form-select-sm locale-selector"
-                                        :aria-label="$t('accessibility.languageSelector')" @change="closeMobileMenu">
-                                    <option v-for="option in localeOptions" :key="option.code" :value="option.code">
-                                        {{ option.label }}
-                                    </option>
-                                </select>
-                            </li>
-                            <li class="nav-item" v-if="!isLoggedIn">
-                                <a class="nav-link btn btn-outline-light btn-sm ms-2" :href="loginUrl">
-                                    <i class="bi bi-box-arrow-in-right me-1"></i>{{ $t('navigation.login') }}
-                                </a>
-                            </li>
-                            <li class="nav-item" v-else>
-                                <button type="button" class="nav-link btn btn-outline-light btn-sm ms-2" :disabled="loggingOut" @click="logout">
-                                    <i class="bi bi-box-arrow-right me-1"></i>{{ $t('navigation.logout') }}
-                                </button>
                             </li>
                         </ul>
                     </div>
@@ -303,8 +316,8 @@ onUnmounted(() => {
                             <li class="mb-2"><router-link to="/products" class="text-light text-decoration-none hover-link">{{ $t('navigation.allProducts') }}</router-link></li>
                             <li class="mb-2"><router-link to="/OAuthApps" class="text-light text-decoration-none hover-link">{{ $t('products.items.passi.title') }}</router-link></li>
                             <li class="mb-2"><router-link to="/products/finance" class="text-light text-decoration-none hover-link">Passi Finance</router-link></li>
-                            <li class="mb-2"><router-link to="/smart-home" class="text-light text-decoration-none hover-link">{{ $t('navigation.smartHome') }}</router-link></li>
-                            <li class="mb-2"><a :href="webmailUrl" target="_blank" rel="noopener noreferrer" class="text-light text-decoration-none hover-link">{{ $t('navigation.webmail') }}</a></li>
+                            <li class="mb-2"><a href="/smart-home" class="text-light text-decoration-none hover-link">{{ $t('navigation.smartHome') }}</a></li>
+                            <li class="mb-2"><a :href="webmailUrl" class="text-light text-decoration-none hover-link">{{ $t('navigation.webmail') }}</a></li>
                             <li class="mb-2"><a href="/board-games/" class="text-light text-decoration-none hover-link">Passi Table</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/eid-openidc" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.eid.title') }}</a></li>
                             <li class="mb-2"><a href="https://github.com/jetcar/tallinn-crashes" target="_blank" class="text-light text-decoration-none hover-link">{{ $t('products.items.crashes.title') }}</a></li>
@@ -372,29 +385,122 @@ body {
     z-index: 1000;
 }
 
-.navbar {
-    padding: 0.75rem 1rem;
+.passi-eco-bar {
+    background: #181c22;
+    color: #f8f9fa;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.locale-selector {
-    width: auto;
-    min-width: 7rem;
+.passi-eco-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    min-height: 48px;
+    padding-top: 0.35rem;
+    padding-bottom: 0.35rem;
+    flex-wrap: wrap;
 }
 
-.navbar-brand {
-    font-size: 1.5rem;
-    transition: transform 0.3s ease;
+.passi-eco-left {
+    display: flex;
+    align-items: center;
+    gap: 0.9rem;
+    flex-wrap: wrap;
 }
 
-.navbar-brand:hover {
-    transform: scale(1.05);
+.passi-eco-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    color: #ffffff;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 1.15rem;
+}
+
+.passi-eco-nav {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    flex-wrap: wrap;
+}
+
+.passi-eco-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.28rem 0.65rem;
+    border-radius: 6px;
+    color: rgba(255, 255, 255, 0.74);
+    text-decoration: none;
+    font-size: 0.85rem;
+    font-weight: 500;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.passi-eco-link:hover {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.1);
+}
+
+.passi-eco-link.active {
+    color: #ffffff;
+    background: rgba(255, 255, 255, 0.17);
+    font-weight: 600;
+}
+
+.passi-eco-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-left: auto;
+}
+
+.passi-eco-select {
+    background: rgba(255, 255, 255, 0.09);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    padding: 0.24rem 0.48rem;
+    font-size: 0.82rem;
+}
+
+.passi-eco-select option {
+    color: #162335;
+    background: #ffffff;
+}
+
+.passi-eco-auth {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.26rem 0.65rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    background: transparent;
+    color: #ffffff;
+    text-decoration: none;
+    font-size: 0.82rem;
+    font-weight: 500;
+    cursor: pointer;
+}
+
+.passi-eco-auth:hover {
+    background: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+}
+
+.sub-navbar {
+    padding: 0.4rem 1rem;
+    font-size: 0.92rem;
 }
 
 .nav-link {
-    transition: all 0.3s ease;
+    transition: all 0.2s ease;
     border-radius: 5px;
-    margin: 0 0.25rem;
-    padding: 0.5rem 0.75rem;
+    margin: 0 0.15rem;
+    padding: 0.38rem 0.65rem;
 }
 
 .nav-link:hover {

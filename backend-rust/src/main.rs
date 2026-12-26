@@ -201,49 +201,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(state) => passi_backend::http_mcp_read::with_mcp_read(application, state),
             None => application,
         };
-    let smart_home =
-        passi_backend::http_smarthome::SmartHomeState::from_environment(address).await?;
-    if smart_home.is_some() && web_login_tls.is_some() {
-        return Err("Separate isolated TLS hosts are required".into());
-    }
-    let (application, mut tls_listener) = if let Some(state) = smart_home {
-        let listener = if let Some((certificate, private_key)) = state.tls_material() {
-            Some(if let Some(tls_address) = state.tls_address() {
-                passi_backend::transport_tls::TlsListener::bind_public(
-                    tls_address,
-                    certificate,
-                    private_key,
-                )
-                .await?
-            } else {
-                passi_backend::transport_tls::TlsListener::bind(
-                    std::net::SocketAddr::new(address.ip(), 0),
-                    certificate,
-                    private_key,
-                )
-                .await?
-            })
-        } else {
-            None
-        };
-        (
-            passi_backend::http_smarthome::with_smarthome(application, state),
-            listener,
-        )
-    } else {
-        (application, None)
-    };
-    let web_login_enabled = web_login_tls.is_some();
-    if let Some((certificate, private_key)) = web_login_tls {
-        tls_listener = Some(
+    let tls_listener = if let Some((certificate, private_key)) = web_login_tls {
+        Some(
             passi_backend::transport_tls::TlsListener::bind(
                 std::net::SocketAddr::new(address.ip(), 0),
                 certificate,
                 private_key,
             )
             .await?,
-        );
-    }
+        )
+    } else {
+        None
+    };
+    let web_login_enabled = true;
     let application = if production {
         application
             .route(

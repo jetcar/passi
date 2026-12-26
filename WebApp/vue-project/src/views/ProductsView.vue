@@ -93,8 +93,8 @@ const products: Product[] = [
     badgeClass: 'bg-primary',
     featureClass: 'text-primary',
     actions: [
-      { href: '/smart-home', labelKey: 'products.items.smarthome.open', icon: 'bi-house-heart', className: 'btn-primary', route: true },
-      { href: 'https://github.com/jetcar/xiaomi-local-home', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-outline-secondary' },
+      { href: '/smart-home', labelKey: 'products.items.smarthome.open', icon: 'bi-house-heart', className: 'btn-primary', sameTab: true },
+      { href: 'https://github.com/jetcar/smarthome', labelKey: 'common.viewGithub', icon: 'bi-github', className: 'btn-outline-secondary' },
     ],
   },
   {

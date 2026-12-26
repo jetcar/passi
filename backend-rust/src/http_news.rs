@@ -25,7 +25,6 @@ pub struct NewsState {
     board_game_limiter: crate::board_games::BoardGameRateLimiter,
     context: Option<crate::news_context::NewsContext>,
     oauth_bff: Option<OAuthBff>,
-    smart_home_bff: Option<crate::smart_home_bff::SmartHomeBff>,
     web_login: Option<crate::web_login::WebLogin>,
 }
 impl NewsState {
@@ -519,7 +518,8 @@ struct Config {
     baseline_snapshot: String,
     context: Option<crate::news_context::Config>,
     oauth_bff: Option<OAuthBffConfig>,
-    smart_home_bff: Option<crate::smart_home_bff::Config>,
+    #[serde(default)]
+    smart_home_bff: Option<serde::de::IgnoredAny>,
 }
 
 #[derive(Deserialize)]
@@ -531,7 +531,8 @@ struct ProductionConfig {
     context: Option<crate::news_context::Config>,
     web_login: Option<crate::web_login::ProductionConfig>,
     oauth_bff: Option<OAuthBffConfig>,
-    smart_home_bff: Option<crate::smart_home_bff::ProductionConfig>,
+    #[serde(default)]
+    smart_home_bff: Option<serde::de::IgnoredAny>,
 }
 
 fn validate_production_database(connection: &str) -> Result<(), &'static str> {
@@ -677,19 +678,7 @@ impl NewsState {
         if web_login.is_some() && context.is_none() {
             return Err("Web login requires real cookie protection configuration");
         }
-        if c.smart_home_bff.is_some() && context.is_none() {
-            return Err("SmartHome BFF requires real cookie and antiforgery configuration");
-        }
-        let config_path = std::path::Path::new(&path);
-        let smart_home_bff = c
-            .smart_home_bff
-            .map(|config| {
-                crate::smart_home_bff::SmartHomeBff::new(
-                    config,
-                    config_path.parent().unwrap_or(std::path::Path::new(".")),
-                )
-            })
-            .transpose()?;
+        let _ = &c.smart_home_bff;
         Ok(Some(Self {
             database,
             public_base,
@@ -697,7 +686,6 @@ impl NewsState {
             board_game_limiter: crate::board_games::BoardGameRateLimiter::default(),
             context,
             oauth_bff: c.oauth_bff.map(OAuthBff::new).transpose()?,
-            smart_home_bff,
             web_login,
         }))
     }
@@ -721,9 +709,8 @@ impl NewsState {
         if let Some(identity) = &c.identity_url_base {
             validate_production_base(identity)?;
         }
-        if (c.web_login.is_some() || c.oauth_bff.is_some() || c.smart_home_bff.is_some())
-            && c.context.is_none()
-        {
+        let _ = &c.smart_home_bff;
+        if (c.web_login.is_some() || c.oauth_bff.is_some()) && c.context.is_none() {
             return Err("WebApp BFF and login require cookie protection configuration");
         }
         let (database, connection) =
@@ -753,10 +740,6 @@ impl NewsState {
             .map(crate::web_login::WebLogin::load_production)
             .transpose()?;
         let oauth_bff = c.oauth_bff.map(OAuthBff::new_production).transpose()?;
-        let smart_home_bff = c
-            .smart_home_bff
-            .map(crate::smart_home_bff::SmartHomeBff::new_production)
-            .transpose()?;
         Ok(Some(Self {
             database,
             public_base: public.as_str().trim_end_matches('/').to_owned(),
@@ -764,7 +747,6 @@ impl NewsState {
             board_game_limiter: crate::board_games::BoardGameRateLimiter::default(),
             context,
             oauth_bff,
-            smart_home_bff,
             web_login,
         }))
     }
@@ -1048,24 +1030,7 @@ async fn dispatch_webapp_api(
         .strip_suffix('/')
         .unwrap_or(request.uri().path());
     let segments: Vec<_> = path.split('/').collect();
-    if segments
-        .get(1)
-        .is_some_and(|s| s.eq_ignore_ascii_case("api"))
-        && segments
-            .get(2)
-            .is_some_and(|s| s.eq_ignore_ascii_case("smarthome"))
-        && state.smart_home_bff.is_some()
-        && state.context.is_some()
-    {
-        let correlation = crate::http::correlation_id(request.headers());
-        let mut response = smart_home_bff_request(state, request).await;
-        if response.extensions().get::<BffUnhandledError>().is_none() {
-            response
-                .headers_mut()
-                .insert("X-Correlation-ID", correlation);
-        }
-        return Ok(response);
-    }
+
     if request.method() == Method::POST
         && path.eq_ignore_ascii_case("/api/oauthclients")
         && state.oauth_bff.is_some()
@@ -2427,98 +2392,6 @@ fn bff_json_parse_error(bytes: &[u8], error: &serde_json::Error) -> String {
     bff_json_diagnostic(bytes, at, &message)
 }
 
-fn smart_home_bff_route(
-    method: &Method,
-    path: &str,
-) -> Result<(String, bool, usize, bool), StatusCode> {
-    let parts: Vec<_> = path.trim_end_matches('/').split('/').collect();
-    let write = *method == Method::POST;
-    if *method == Method::GET && parts.len() == 3 {
-        return Ok((String::new(), false, 4096, false));
-    }
-    if *method == Method::GET
-        && parts.len() == 4
-        && (parts[3].eq_ignore_ascii_case("access") || parts[3].eq_ignore_ascii_case("csrf"))
-    {
-        return Ok((
-            "access".to_owned(),
-            false,
-            4096,
-            parts[3].eq_ignore_ascii_case("csrf"),
-        ));
-    }
-    if write && parts.len() == 4 && parts[3].eq_ignore_ascii_case("homes") {
-        return Ok(("homes".to_owned(), true, 4096, false));
-    }
-    if write
-        && parts
-            .get(3)
-            .is_some_and(|s| s.eq_ignore_ascii_case("homes"))
-    {
-        let Some(home) = parts.get(4).and_then(|s| Uuid::parse_str(s).ok()) else {
-            return Err(StatusCode::NOT_FOUND);
-        };
-        if parts.len() == 6
-            && (parts[5].eq_ignore_ascii_case("enrollment")
-                || parts[5].eq_ignore_ascii_case("revoke"))
-        {
-            return Ok((
-                format!("homes/{home}/{}", parts[5].to_ascii_lowercase()),
-                false,
-                4096,
-                false,
-            ));
-        }
-        const COMPONENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-            .remove(b'-')
-            .remove(b'.')
-            .remove(b'_')
-            .remove(b'~');
-        if parts.len() == 8
-            && parts[5].eq_ignore_ascii_case("devices")
-            && (parts[7].eq_ignore_ascii_case("power") || parts[7].eq_ignore_ascii_case("schedule"))
-        {
-            let Some(device) = bff_route_component(parts[6]) else {
-                return Err(StatusCode::BAD_REQUEST);
-            };
-            let action = parts[7].to_ascii_lowercase();
-            let limit = if action == "schedule" {
-                64 * 1024
-            } else {
-                4096
-            };
-            return Ok((
-                format!(
-                    "homes/{home}/devices/{}/{action}",
-                    percent_encoding::utf8_percent_encode(&device, COMPONENT)
-                ),
-                true,
-                limit,
-                false,
-            ));
-        }
-        if parts.len() == 9
-            && parts[5].eq_ignore_ascii_case("devices")
-            && parts[7].eq_ignore_ascii_case("schedule")
-            && parts[8].eq_ignore_ascii_case("resume")
-        {
-            let Some(device) = bff_route_component(parts[6]) else {
-                return Err(StatusCode::BAD_REQUEST);
-            };
-            return Ok((
-                format!(
-                    "homes/{home}/devices/{}/schedule/resume",
-                    percent_encoding::utf8_percent_encode(&device, COMPONENT)
-                ),
-                true,
-                4096,
-                false,
-            ));
-        }
-    }
-    Err(StatusCode::NOT_FOUND)
-}
-
 struct BffTokenSession {
     access_token: String,
     set_cookies: Vec<axum::http::HeaderValue>,
@@ -2576,196 +2449,6 @@ fn attach_set_cookies(response: &mut Response, set_cookies: &[axum::http::Header
             .headers_mut()
             .append(header::SET_COOKIE, value.clone());
     }
-}
-
-async fn smart_home_bff_request(state: &NewsState, request: Request) -> Response {
-    let write = request.method() == Method::POST;
-    let (relative, bind_json, body_limit, csrf_endpoint) =
-        match smart_home_bff_route(request.method(), request.uri().path()) {
-            Ok(parsed) => parsed,
-            Err(status) => return empty(status),
-        };
-    let (parts, body) = request.into_parts();
-    let headers = &parts.headers;
-    let context = state.context.as_ref().unwrap();
-    let mut token_session = resolve_bff_token(state, headers).await;
-    let mut body = Some(body);
-    let media = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if write {
-        let tokens: Vec<_> = headers
-            .get_all("RequestVerificationToken")
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .collect();
-        let token = if !tokens.is_empty() {
-            Some(tokens.join(","))
-        } else if media == "application/x-www-form-urlencoded" || media == "multipart/form-data" {
-            match reaction_form(headers, body.take().unwrap()).await {
-                Ok(fields) => Some(
-                    fields
-                        .iter()
-                        .filter(|(k, _)| k.eq_ignore_ascii_case("__RequestVerificationToken"))
-                        .map(|(_, v)| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(","),
-                ),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-        if !token.is_some_and(|token| context.validate(headers, &token)) {
-            return reaction_problem(StatusCode::BAD_REQUEST, headers);
-        }
-    }
-    let payload = if bind_json {
-        if media != "application/json"
-            && media != "text/json"
-            && !(media.starts_with("application/") && media.ends_with("+json"))
-        {
-            return preview_media_problem(headers);
-        }
-        let charset = headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .and_then(bff_charset);
-        let charset = charset.as_deref().map(|s| {
-            s.strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(s)
-        });
-        let utf16 = match charset {
-            None | Some("utf-8") => false,
-            Some("utf-16" | "unicode") => true,
-            _ => return preview_media_problem(headers),
-        };
-        let bytes = match axum::body::to_bytes(body.take().unwrap(), body_limit).await {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                let mut response = empty(StatusCode::PAYLOAD_TOO_LARGE);
-                response.extensions_mut().insert(BffUnhandledError);
-                return response;
-            }
-        };
-        let problem = |field: &str, message: String| {
-            crate::http_format::encoded(StatusCode::BAD_REQUEST,
-            json!({"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{field:[message]},"traceId":Uuid::new_v4().simple().to_string()}).to_string(),"application/problem+json",headers)
-        };
-        if bytes.is_empty() {
-            return problem("", "A non-empty request body is required.".into());
-        }
-        let decoded;
-        let bytes: &[u8] = if utf16 {
-            if bytes.len() % 2 != 0 {
-                return bff_transcoding_failure();
-            }
-            let units = bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
-            decoded = match char::decode_utf16(units).collect::<Result<String, _>>() {
-                Ok(text) => text.into_bytes(),
-                Err(_) => return bff_transcoding_failure(),
-            };
-            &decoded
-        } else {
-            &bytes
-        };
-        let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-        let raw: &serde_json::value::RawValue = match serde_json::from_slice(bytes) {
-            Ok(raw) => raw,
-            Err(error) => return problem("$", bff_json_parse_error(bytes, &error)),
-        };
-        if let Some(message) = bff_json_depth_error(bytes) {
-            return problem("$", message);
-        }
-        Some(raw.get().to_owned())
-    } else {
-        None
-    };
-    let mut response = if let Some(session) = token_session.as_mut() {
-        let mut result = state
-            .smart_home_bff
-            .as_ref()
-            .unwrap()
-            .send(
-                parts.method.clone(),
-                &relative,
-                &session.access_token,
-                payload.as_deref(),
-            )
-            .await;
-        if matches!(result, Ok((StatusCode::UNAUTHORIZED, _)))
-            && refresh_bff_token_on_401(state, headers, session).await
-        {
-            result = state
-                .smart_home_bff
-                .as_ref()
-                .unwrap()
-                .send(
-                    parts.method,
-                    &relative,
-                    &session.access_token,
-                    payload.as_deref(),
-                )
-                .await;
-        }
-        match result {
-            Ok((StatusCode::OK, _)) if csrf_endpoint => {
-                let mut resp = context
-                    .smart_home_response(headers)
-                    .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR));
-                attach_set_cookies(&mut resp, &session.set_cookies);
-                return resp;
-            }
-            Ok((status, bytes)) if !status.is_redirection() => {
-                // HttpContent.ReadAsStringAsync, not the legacy RestSharp decoder.
-                // The shared corpus currently establishes UTF-8 responses only.
-                let text = String::from_utf8_lossy(
-                    bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes),
-                )
-                .into_owned();
-                let mut response = Response::new(Body::from(if status == StatusCode::NO_CONTENT {
-                    String::new()
-                } else {
-                    text
-                }));
-                *response.status_mut() = status;
-                response
-                    .headers_mut()
-                    .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
-                attach_set_cookies(&mut response, &session.set_cookies);
-                response
-            }
-            _ => {
-                let mut response = crate::http_format::json(
-                    StatusCode::BAD_GATEWAY,
-                    json!({"error":"home_service_unavailable"}),
-                    headers,
-                );
-                attach_set_cookies(&mut response, &session.set_cookies);
-                response
-            }
-        }
-    } else {
-        admin_denial_for(&parts.uri, headers, None).unwrap()
-    };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
-    response
-        .headers_mut()
-        .insert(header::PRAGMA, "no-cache".parse().unwrap());
-    response
 }
 
 // JsonElement binding validates JSON without normalizing its lexical representation.
@@ -3271,48 +2954,5 @@ mod production_config_tests {
         ] {
             assert!(validate_production_base(invalid).is_err(), "{invalid}");
         }
-    }
-
-    #[test]
-    fn smart_home_bff_routes_schedule_and_resume_with_expected_limits() {
-        use axum::http::{Method, StatusCode};
-        let home = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
-        let (rel, bind, limit, csrf) = super::smart_home_bff_route(
-            &Method::POST,
-            &format!("/api/smarthome/homes/{home}/devices/Plug.Main%3A01/schedule"),
-        )
-        .unwrap();
-        assert_eq!(rel, format!("homes/{home}/devices/Plug.Main%3A01/schedule"));
-        assert!(bind);
-        assert_eq!(limit, 64 * 1024);
-        assert!(!csrf);
-
-        let (rel, bind, limit, csrf) = super::smart_home_bff_route(
-            &Method::POST,
-            &format!("/api/smarthome/homes/{home}/devices/Plug.Main%3A01/schedule/resume"),
-        )
-        .unwrap();
-        assert_eq!(
-            rel,
-            format!("homes/{home}/devices/Plug.Main%3A01/schedule/resume")
-        );
-        assert!(bind);
-        assert_eq!(limit, 4096);
-        assert!(!csrf);
-
-        assert_eq!(
-            super::smart_home_bff_route(
-                &Method::POST,
-                "/api/smarthome/homes/not-a-guid/devices/plug/schedule"
-            ),
-            Err(StatusCode::NOT_FOUND)
-        );
-        assert_eq!(
-            super::smart_home_bff_route(
-                &Method::GET,
-                &format!("/api/smarthome/homes/{home}/devices/plug/schedule")
-            ),
-            Err(StatusCode::NOT_FOUND)
-        );
     }
 }

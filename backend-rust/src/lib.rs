@@ -55,6 +55,7 @@ pub mod sessions;
 mod signature;
 pub(crate) mod signing_keys;
 pub mod signup_email;
+pub mod telemetry_shipper;
 pub mod transport_tls;
 pub mod user_access;
 mod web_login;

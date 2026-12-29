@@ -13,6 +13,7 @@ const navbarCollapseRef = ref<HTMLElement | null>(null)
 const isLoggedIn = ref(false)
 const smartHomeAllowed = ref(false)
 const canManageUsers = ref(false)
+const isAnalyticsAdmin = ref(false)
 const loggingOut = ref(false)
 const webmailUrl = '/webmail'
 const { locale } = useI18n()
@@ -56,6 +57,26 @@ watch(() => route.fullPath, () => {
     closeMobileMenu()
 })
 
+const sendPageBeacon = (path: string, includeReferrer: boolean) => {
+    try {
+        if (typeof navigator === 'undefined' || !navigator.sendBeacon) return
+        const payload = JSON.stringify({
+            app: 'passi',
+            path: path || '/',
+            referrer: includeReferrer ? (document.referrer || null) : null,
+        })
+        navigator.sendBeacon('/api/analytics/collect', new Blob([payload], { type: 'application/json' }))
+    } catch {
+        // ignore analytics transport errors
+    }
+}
+
+watch(() => route.path, (newPath, oldPath) => {
+    if (oldPath !== undefined && newPath !== oldPath) {
+        sendPageBeacon(newPath, false)
+    }
+})
+
 const logout = async () => {
     if (loggingOut.value) return
     loggingOut.value = true
@@ -77,6 +98,7 @@ const logout = async () => {
         isLoggedIn.value = false
         smartHomeAllowed.value = false
         canManageUsers.value = false
+        isAnalyticsAdmin.value = false
         window.location.assign('/')
     }
 }
@@ -85,6 +107,7 @@ const fetchData = async () => {
     isLoggedIn.value = false
     smartHomeAllowed.value = false
     canManageUsers.value = false
+    isAnalyticsAdmin.value = false
     try {
         const response = await fetch(API_URL)
         isLoggedIn.value = await response.json()
@@ -93,6 +116,11 @@ const fetchData = async () => {
             smartHomeAllowed.value = access.ok && (await access.json()).allowed === true
             const adminAccess = await fetch('/passiapi/api/Admin/Users?page=0', { cache: 'no-store', credentials: 'same-origin' })
             canManageUsers.value = adminAccess.ok
+            const analyticsSess = await fetch('/api/analytics/session', { cache: 'no-store', credentials: 'same-origin' }).catch(() => null)
+            if (analyticsSess && analyticsSess.ok) {
+                const sessData = await analyticsSess.json()
+                isAnalyticsAdmin.value = sessData?.isAdmin === true
+            }
         }
     } catch (error) {
         console.error('Error fetching user data:', error)
@@ -101,6 +129,7 @@ const fetchData = async () => {
 
 onMounted(() => {
     fetchData()
+    sendPageBeacon(window.location.pathname, true)
     document.addEventListener('click', onDocumentClick)
 })
 
@@ -135,6 +164,10 @@ onUnmounted(() => {
                             <a :href="webmailUrl" class="passi-eco-link">
                                 <i class="bi bi-envelope-at" aria-hidden="true"></i>
                                 <span>Mail</span>
+                            </a>
+                            <a v-if="isAnalyticsAdmin || canManageUsers" href="/analytics" class="passi-eco-link">
+                                <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
+                                <span>Analytics</span>
                             </a>
                         </nav>
                     </div>

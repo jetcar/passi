@@ -63,10 +63,12 @@ pub fn init_tracing(
     service_name: impl Into<String>,
     project_id: Option<String>,
 ) {
+    let svc = service_name.into();
+    crate::telemetry_shipper::init_shipper(&svc, false);
     let _ = log_sender();
     let _ = TRACE_CONFIG.set(TraceConfig {
         exporter,
-        service_name: service_name.into(),
+        service_name: svc,
         project_id,
     });
 }
@@ -315,6 +317,11 @@ async fn run_request_with_context(
 ) -> Response {
     let start_system = SystemTime::now();
     let started = Instant::now();
+    let req_ua = request
+        .headers()
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     let response = CURRENT_TRACE.scope(ctx.clone(), next.run(request)).await;
     IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
@@ -322,6 +329,14 @@ async fn run_request_with_context(
     let end_system = start_system + elapsed;
     let status = response.status().as_u16();
     let latency = elapsed.as_millis() as u64;
+    crate::telemetry_shipper::record_http(
+        Some(&ctx.service_name),
+        method.as_str(),
+        &path,
+        status,
+        latency,
+        req_ua.as_deref(),
+    );
     REQUESTS.fetch_add(1, Ordering::Relaxed);
     LATENCY_MS.fetch_add(latency, Ordering::Relaxed);
     if status >= 500 {
@@ -667,6 +682,8 @@ fn emit_event(level: &'static str, name: &str, fields: Value, explicit_ctx: Opti
 }
 
 pub fn event(name: &str, fields: Value) {
+    let svc = CURRENT_TRACE.try_with(|c| c.service_name.clone()).ok();
+    crate::telemetry_shipper::record_event(svc.as_deref(), name, None);
     emit_event("info", name, fields, None);
 }
 

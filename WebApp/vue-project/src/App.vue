@@ -11,11 +11,14 @@ const navbarRef = ref<HTMLElement | null>(null)
 const navbarTogglerRef = ref<HTMLButtonElement | null>(null)
 const navbarCollapseRef = ref<HTMLElement | null>(null)
 const isLoggedIn = ref(false)
+const userEmail = ref<string | null>(null)
 const smartHomeAllowed = ref(false)
 const canManageUsers = ref(false)
 const isAnalyticsAdmin = ref(false)
 const loggingOut = ref(false)
+const ecoMobileOpen = ref(false)
 const webmailUrl = '/webmail'
+const SSO_TRIED_KEY = 'passi_web_sso_tried'
 const { locale } = useI18n()
 const selectedLocale = computed({
     get: () => locale.value,
@@ -77,34 +80,30 @@ watch(() => route.path, (newPath, oldPath) => {
     }
 })
 
-const logout = async () => {
+const logout = () => {
     if (loggingOut.value) return
     loggingOut.value = true
     try {
-        const ctxResp = await fetch('/api/news/context', { cache: 'no-store', credentials: 'same-origin' })
-        if (ctxResp.ok) {
-            const ctx = await ctxResp.json()
-            if (ctx.csrfToken && ctx.csrfHeaderName) {
-                await fetch('/logout', {
-                    method: 'POST',
-                    credentials: 'same-origin',
-                    headers: { [ctx.csrfHeaderName]: ctx.csrfToken },
-                })
-            }
-        }
-    } catch (error) {
-        console.error('Error logging out:', error)
-    } finally {
-        isLoggedIn.value = false
-        smartHomeAllowed.value = false
-        canManageUsers.value = false
-        isAnalyticsAdmin.value = false
-        window.location.assign('/')
+        sessionStorage.removeItem(SSO_TRIED_KEY)
+        sessionStorage.removeItem('passi_mailer_sso_tried')
+    } catch {
+        // ignore storage errors
     }
+    const form = document.createElement('form')
+    form.method = 'POST'
+    form.action = '/openidc/slo'
+    const input = document.createElement('input')
+    input.type = 'hidden'
+    input.name = 'return_url'
+    input.value = '/'
+    form.appendChild(input)
+    document.body.appendChild(form)
+    form.submit()
 }
 
 const fetchData = async () => {
     isLoggedIn.value = false
+    userEmail.value = null
     smartHomeAllowed.value = false
     canManageUsers.value = false
     isAnalyticsAdmin.value = false
@@ -112,6 +111,11 @@ const fetchData = async () => {
         const response = await fetch(API_URL)
         isLoggedIn.value = await response.json()
         if (isLoggedIn.value) {
+            try {
+                sessionStorage.removeItem(SSO_TRIED_KEY)
+            } catch {
+                // ignore storage errors
+            }
             const access = await fetch('/api/smarthome/access', { cache: 'no-store', credentials: 'same-origin' })
             smartHomeAllowed.value = access.ok && (await access.json()).allowed === true
             const adminAccess = await fetch('/passiapi/api/Admin/Users?page=0', { cache: 'no-store', credentials: 'same-origin' })
@@ -120,6 +124,45 @@ const fetchData = async () => {
             if (analyticsSess && analyticsSess.ok) {
                 const sessData = await analyticsSess.json()
                 isAnalyticsAdmin.value = sessData?.isAdmin === true
+                if (typeof sessData?.email === 'string' && sessData.email) {
+                    userEmail.value = sessData.email
+                }
+            }
+            if (!userEmail.value) {
+                const infoRes = await fetch('/api/UserInfo', { cache: 'no-store', credentials: 'same-origin' }).catch(() => null)
+                if (infoRes && infoRes.ok) {
+                    const claims = await infoRes.json().catch(() => [])
+                    if (Array.isArray(claims)) {
+                        const emailClaim = claims.find((c: { type?: string; value?: string }) =>
+                            typeof c?.type === 'string' &&
+                            (c.type.toLowerCase() === 'email' || c.type.toLowerCase().endsWith('/emailaddress')) &&
+                            typeof c.value === 'string' && c.value
+                        )
+                        if (emailClaim) userEmail.value = emailClaim.value
+                    }
+                }
+            }
+        } else {
+            let alreadyTried = false
+            try {
+                alreadyTried = sessionStorage.getItem(SSO_TRIED_KEY) === '1'
+            } catch {
+                alreadyTried = false
+            }
+            if (!alreadyTried) {
+                const ssoRes = await fetch('/openidc/api/sso-status', { cache: 'no-store', credentials: 'include' }).catch(() => null)
+                if (ssoRes && ssoRes.ok) {
+                    const sso = await ssoRes.json().catch(() => null)
+                    if (sso?.authenticated === true) {
+                        try {
+                            sessionStorage.setItem(SSO_TRIED_KEY, '1')
+                        } catch {
+                            // ignore storage errors
+                        }
+                        window.location.assign(loginUrl.value)
+                        return
+                    }
+                }
             }
         }
     } catch (error) {
@@ -141,38 +184,39 @@ onUnmounted(() => {
 <template>
     <div id="app">
         <header class="main-header">
-            <div class="passi-eco-bar">
-                <div class="container passi-eco-inner">
+            <div class="passi-eco-bar" aria-label="Passi Ecosystem">
+                <div class="passi-eco-inner">
                     <div class="passi-eco-left">
                         <router-link to="/" class="passi-eco-brand" @click="closeMobileMenu">
-                            <i class="bi bi-fingerprint" aria-hidden="true"></i>
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4"/><path d="M14 13.12c0 2.38 0 6.38-1 8.88"/><path d="M17.29 21.02c.12-.6.43-2.3.5-3.02"/><path d="M2 12a10 10 0 0 1 18-6"/><path d="M2 16h.01"/><path d="M21.8 16c.2-2 .131-5.354 0-6"/><path d="M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2"/><path d="M8.65 22c.21-.66.45-1.32.57-2"/><path d="M9 6.8a6 6 0 0 1 9 5.2v2"/></svg>
                             <span>Passi</span>
                         </router-link>
-                        <nav class="passi-eco-nav" aria-label="Passi Ecosystem">
+                        <nav class="passi-eco-nav" :class="{ open: ecoMobileOpen }" aria-label="Passi Services">
                             <router-link to="/" class="passi-eco-link active" aria-current="page">
-                                <i class="bi bi-shield-check" aria-hidden="true"></i>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
                                 <span>Passi</span>
                             </router-link>
                             <a href="/smart-home" class="passi-eco-link">
-                                <i class="bi bi-house-heart" aria-hidden="true"></i>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
                                 <span>SmartHome</span>
                             </a>
                             <a href="https://finance.passi.cloud/" class="passi-eco-link">
-                                <i class="bi bi-wallet2" aria-hidden="true"></i>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></svg>
                                 <span>Finance</span>
                             </a>
                             <a :href="webmailUrl" class="passi-eco-link">
-                                <i class="bi bi-envelope-at" aria-hidden="true"></i>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg>
                                 <span>Mail</span>
                             </a>
                             <a v-if="isAnalyticsAdmin || canManageUsers" href="/analytics" class="passi-eco-link">
-                                <i class="bi bi-bar-chart-line" aria-hidden="true"></i>
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
                                 <span>Analytics</span>
                             </a>
                         </nav>
                     </div>
 
                     <div class="passi-eco-right">
+                        <span v-if="userEmail" class="passi-eco-user">{{ userEmail }}</span>
                         <label class="visually-hidden" for="locale-selector">{{ $t('common.language') }}</label>
                         <select id="locale-selector" v-model="selectedLocale" class="passi-eco-select"
                                 :aria-label="$t('accessibility.languageSelector')" @change="closeMobileMenu">
@@ -181,12 +225,16 @@ onUnmounted(() => {
                             </option>
                         </select>
                         <a v-if="!isLoggedIn" class="passi-eco-auth" :href="loginUrl">
-                            <i class="bi bi-box-arrow-in-right" aria-hidden="true"></i>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
                             <span>{{ $t('navigation.login') }}</span>
                         </a>
                         <button v-else type="button" class="passi-eco-auth" :disabled="loggingOut" @click="logout">
-                            <i class="bi bi-box-arrow-right" aria-hidden="true"></i>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
                             <span>{{ $t('navigation.logout') }}</span>
+                        </button>
+                        <button type="button" class="passi-eco-toggle" :aria-expanded="ecoMobileOpen"
+                                aria-label="Toggle navigation" @click="ecoMobileOpen = !ecoMobileOpen">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
                         </button>
                     </div>
                 </div>
@@ -415,41 +463,50 @@ body {
 .main-header {
     position: sticky;
     top: 0;
-    z-index: 1000;
+    z-index: 1050;
 }
 
 .passi-eco-bar {
+    width: 100%;
     background: #181c22;
     color: #f8f9fa;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+    line-height: 1.4;
+    box-sizing: border-box;
 }
 
 .passi-eco-inner {
+    width: 100%;
+    max-width: 1320px;
+    margin: 0 auto;
+    min-height: 52px;
+    padding: 0.4rem 1rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
-    min-height: 48px;
-    padding-top: 0.35rem;
-    padding-bottom: 0.35rem;
     flex-wrap: wrap;
+    box-sizing: border-box;
 }
 
 .passi-eco-left {
     display: flex;
     align-items: center;
-    gap: 0.9rem;
+    gap: 1rem;
     flex-wrap: wrap;
 }
 
 .passi-eco-brand {
     display: inline-flex;
     align-items: center;
-    gap: 0.4rem;
+    gap: 0.45rem;
     color: #ffffff;
     text-decoration: none;
     font-weight: 700;
     font-size: 1.15rem;
+    letter-spacing: -0.01em;
 }
 
 .passi-eco-nav {
@@ -462,12 +519,12 @@ body {
 .passi-eco-link {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.28rem 0.65rem;
+    gap: 0.38rem;
+    padding: 0.32rem 0.65rem;
     border-radius: 6px;
-    color: rgba(255, 255, 255, 0.74);
+    color: rgba(255, 255, 255, 0.76);
     text-decoration: none;
-    font-size: 0.85rem;
+    font-size: 0.875rem;
     font-weight: 500;
     transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -479,7 +536,7 @@ body {
 
 .passi-eco-link.active {
     color: #ffffff;
-    background: rgba(255, 255, 255, 0.17);
+    background: rgba(255, 255, 255, 0.16);
     font-weight: 600;
 }
 
@@ -490,13 +547,23 @@ body {
     margin-left: auto;
 }
 
+.passi-eco-user {
+    font-size: 0.82rem;
+    color: rgba(255, 255, 255, 0.72);
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .passi-eco-select {
     background: rgba(255, 255, 255, 0.09);
     color: #ffffff;
     border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 6px;
-    padding: 0.24rem 0.48rem;
+    padding: 0.26rem 0.5rem;
     font-size: 0.82rem;
+    min-height: 32px;
 }
 
 .passi-eco-select option {
@@ -507,8 +574,9 @@ body {
 .passi-eco-auth {
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    padding: 0.26rem 0.65rem;
+    gap: 0.38rem;
+    min-height: 32px;
+    padding: 0.26rem 0.68rem;
     border-radius: 6px;
     border: 1px solid rgba(255, 255, 255, 0.28);
     background: transparent;
@@ -522,6 +590,44 @@ body {
 .passi-eco-auth:hover {
     background: rgba(255, 255, 255, 0.12);
     color: #ffffff;
+}
+
+.passi-eco-toggle {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    min-height: 32px;
+    padding: 0.25rem 0.5rem;
+    border-radius: 6px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background: transparent;
+    color: #ffffff;
+    cursor: pointer;
+}
+
+@media (max-width: 991.98px) {
+    .passi-eco-user {
+        display: none;
+    }
+}
+
+@media (max-width: 767.98px) {
+    .passi-eco-toggle {
+        display: inline-flex;
+    }
+    .passi-eco-nav {
+        display: none;
+        width: 100%;
+        order: 3;
+        padding-top: 0.35rem;
+    }
+    .passi-eco-nav.open {
+        display: flex;
+    }
+    .passi-eco-left {
+        width: 100%;
+        justify-content: space-between;
+    }
 }
 
 .sub-navbar {

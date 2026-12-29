@@ -2,13 +2,54 @@
 //! PostgreSQL client fallback is enabled only for isolated contract fixtures.
 use crate::{oidc_login::LoginBackend, redis_store::RedisStore};
 use axum::{
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use chrono::{Local, Timelike, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{net::SocketAddr, time::Duration};
 use x509_cert::der::Decode;
+
+pub(crate) const SSO_COOKIE_NAME: &str = "Passi.Sso";
+const SSO_KEY_PREFIX: &str = "openidc:sso:";
+const REVOKED_BEFORE_PREFIX: &str = "openidc:revoked-before:";
+const SSO_TTL_SECONDS: u64 = 30 * 86_400;
+const SSO_TTL: Duration = Duration::from_secs(SSO_TTL_SECONDS);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub(crate) struct SsoSessionRecord {
+    pub subject: String,
+    pub thumbprint: String,
+    pub auth_time: i64,
+}
+
+pub(crate) fn revoked_before_key(subject: &str) -> String {
+    format!(
+        "{REVOKED_BEFORE_PREFIX}{}",
+        crate::oidc_authorize::sha256_hex_upper(subject.trim().to_ascii_lowercase().as_bytes())
+    )
+}
+
+pub(crate) fn sso_cookie_value(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|v| v.trim().split_once('='))
+        .rfind(|(k, _)| k.eq_ignore_ascii_case(SSO_COOKIE_NAME))
+        .map(|(_, v)| v.trim_matches('"').to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+pub(crate) fn sso_set_cookie_header(token: &str, secure: bool) -> String {
+    let secure_attr = if secure { "; Secure" } else { "" };
+    format!(
+        "{SSO_COOKIE_NAME}={token}; Path=/openidc; Max-Age={SSO_TTL_SECONDS}; HttpOnly; SameSite=Lax{secure_attr}"
+    )
+}
 
 pub struct CheckBackend {
     transport: CheckTransport,
@@ -299,6 +340,156 @@ impl CheckBackend {
         allowed(requested, client)
     }
 
+    pub(crate) async fn create_sso_session(
+        &self,
+        subject: &str,
+        thumbprint: &str,
+    ) -> Result<String, ()> {
+        let token = crate::oidc_authorize::random_token()?;
+        let key = format!(
+            "{SSO_KEY_PREFIX}{}",
+            crate::oidc_authorize::sha256_hex_upper(token.as_bytes())
+        );
+        let record = SsoSessionRecord {
+            subject: subject.to_owned(),
+            thumbprint: thumbprint.to_owned(),
+            auth_time: Utc::now().timestamp(),
+        };
+        self.redis
+            .put(&key, &record, SSO_TTL)
+            .await
+            .map_err(|_| ())?;
+        Ok(token)
+    }
+
+    pub(crate) async fn resolve_sso_session(
+        &self,
+        headers: &HeaderMap,
+    ) -> Option<SsoSessionRecord> {
+        let token = sso_cookie_value(headers)?;
+        let key = format!(
+            "{SSO_KEY_PREFIX}{}",
+            crate::oidc_authorize::sha256_hex_upper(token.as_bytes())
+        );
+        let record: SsoSessionRecord = self.redis.get(&key).await.ok()??;
+        let now = Utc::now().timestamp();
+        if record.subject.trim().is_empty()
+            || record.thumbprint.trim().is_empty()
+            || record.auth_time <= 0
+            || now.saturating_sub(record.auth_time) > SSO_TTL_SECONDS as i64
+        {
+            return None;
+        }
+        let rev_key = revoked_before_key(&record.subject);
+        if let Ok(Some(revoked_before)) = self.redis.get::<i64>(&rev_key).await
+            && record.auth_time <= revoked_before
+        {
+            return None;
+        }
+        Some(record)
+    }
+
+    pub(crate) async fn revoke_sso_session(&self, headers: &HeaderMap) -> Option<String> {
+        let token = sso_cookie_value(headers)?;
+        let key = format!(
+            "{SSO_KEY_PREFIX}{}",
+            crate::oidc_authorize::sha256_hex_upper(token.as_bytes())
+        );
+        let record = self.redis.consume::<SsoSessionRecord>(&key).await.ok()??;
+        let rev_key = revoked_before_key(&record.subject);
+        let now = Utc::now().timestamp();
+        let _ = self.redis.put(&rev_key, &now, SSO_TTL).await;
+        Some(record.subject)
+    }
+
+    pub(crate) async fn allows_user_access(
+        &self,
+        subject: &str,
+        resource: Option<&str>,
+    ) -> Result<bool, ()> {
+        if crate::user_access::service_id(resource).is_none() {
+            return Ok(false);
+        }
+        match &self.user_access {
+            Some(policy) => policy.allows(subject, resource).await.map_err(|_| ()),
+            None => Ok(true),
+        }
+    }
+
+    pub(crate) async fn issue_sso_authorization_code(
+        &self,
+        params: &crate::oidc_authorize::AuthParams,
+        effective_scope: &str,
+        sso: &SsoSessionRecord,
+    ) -> Result<String, ()> {
+        let redirect = params.redirect_uri.as_deref().ok_or(())?;
+        let code = uuid::Uuid::new_v4().simple().to_string();
+        let now = Utc::now() + chrono::Duration::minutes(5);
+        let now = now
+            .with_nanosecond(now.nanosecond() / 100 * 100)
+            .ok_or(())?;
+        #[derive(serde::Serialize)]
+        struct Expiry(#[serde(with = "crate::sessions::dotnet_utc")] chrono::DateTime<Utc>);
+        let expires_at = serde_json::to_value(Expiry(now))
+            .map_err(|_| ())?
+            .as_str()
+            .ok_or(())?
+            .to_owned();
+        let claims = [
+            ("email", Some(sso.subject.clone())),
+            ("name", Some(sso.subject.clone())),
+            ("preferred_username", Some(sso.subject.clone())),
+            ("Thumbprint", Some(sso.thumbprint.clone())),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value))
+        .collect();
+        let scopes: Vec<String> = effective_scope
+            .split_ascii_whitespace()
+            .map(str::to_owned)
+            .collect();
+        let scopes = if scopes.is_empty() {
+            vec!["openid".into(), "profile".into(), "email".into()]
+        } else {
+            scopes
+        };
+        let value = crate::redis_codec::AuthorizationCode {
+            code: Some(code.clone()),
+            client_id: params.client_id.clone(),
+            subject: Some(sso.subject.clone()),
+            redirect_uri: Some(redirect.to_owned()),
+            resource: params.resource.clone(),
+            scopes,
+            expires_at,
+            code_challenge: params.code_challenge.clone(),
+            code_challenge_method: Some(
+                params
+                    .code_challenge_method
+                    .clone()
+                    .unwrap_or_else(|| "S256".into()),
+            ),
+            nonce: params.nonce.clone(),
+            claims,
+        };
+        self.redis
+            .put(
+                &crate::redis_codec::authorization_code_key(&code),
+                &value,
+                Duration::from_secs(300),
+            )
+            .await
+            .map_err(|_| ())?;
+        let mut location = format!(
+            "{redirect}{}code={code}",
+            if redirect.contains('?') { "&" } else { "?" }
+        );
+        if let Some(state) = params.state.as_deref().filter(|s| !s.is_empty()) {
+            location.push_str("&state=");
+            location.push_str(&escape(state));
+        }
+        Ok(location)
+    }
+
     pub(crate) async fn resolve_client(
         &self,
         id: &str,
@@ -411,18 +602,27 @@ impl CheckBackend {
                 };
                 if let Some(thumb) = thumb {
                     match self.issue(query, &response, &thumb, &session).await {
-                        Ok(Some(url)) => {
+                        Ok(Some((url, subject, thumbprint))) => {
                             if self.is_production() {
                                 crate::oidc_authorize::consume_login_session(
                                     self, &session, query, headers,
                                 )
                                 .await;
                             }
-                            return crate::http_format::json(
+                            let mut resp = crate::http_format::json(
                                 StatusCode::OK,
                                 json!({"redirect_url":url}),
                                 headers,
                             );
+                            if self.is_production()
+                                && let Some(subject) = subject.as_deref().filter(|s| !s.is_empty())
+                                && let Ok(token) =
+                                    self.create_sso_session(subject, &thumbprint).await
+                                && let Ok(val) = sso_set_cookie_header(&token, true).parse()
+                            {
+                                resp.headers_mut().append(header::SET_COOKIE, val);
+                            }
+                            return resp;
                         }
                         Ok(None) => {} // Failed session fetch falls back to original check body.
                         Err(ProofFailure::Bad(message)) => return error(&message),
@@ -466,7 +666,7 @@ impl CheckBackend {
         response: &serde_json::Map<String, Value>,
         thumb: &str,
         session_id: &str,
-    ) -> Result<Option<String>, ProofFailure> {
+    ) -> Result<Option<(String, Option<String>, String)>, ProofFailure> {
         let username = string_field(response, "username")?;
         let path = format!(
             "/api/Certificate/Public?thumbprint={thumb}&username={}",
@@ -563,6 +763,7 @@ impl CheckBackend {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
         .collect();
+        let subject_for_sso = username.clone();
         let value = crate::redis_codec::AuthorizationCode {
             code: Some(code.clone()),
             client_id: bind("client_id"),
@@ -596,7 +797,7 @@ impl CheckBackend {
             location.push_str("&state=");
             location.push_str(&escape(&state));
         }
-        Ok(Some(location))
+        Ok(Some((location, subject_for_sso, thumb.to_owned())))
     }
 }
 

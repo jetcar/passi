@@ -483,6 +483,8 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
         state.login.is_some() && state.check.is_some() && route.as_deref() == Some("api/authorize");
     let login = state.login.is_some() && route.as_deref() == Some("api/login");
     let check = state.check.is_some() && route.as_deref() == Some("api/check");
+    let sso_status = state.check.is_some() && route.as_deref() == Some("api/sso-status");
+    let slo = (state.check.is_some() || state.logout.is_some()) && route.as_deref() == Some("slo");
     let token = state.token.is_some() && route.as_deref() == Some("connect/token");
     let logout = state.logout.is_some() && route.as_deref() == Some("connect/logout");
     let dynamic = state.dynamic.is_some() && route.as_deref() == Some("connect/register");
@@ -529,6 +531,8 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
             || authorize
             || login
             || check
+            || sso_status
+            || slo
             || token
             || logout
             || dynamic
@@ -546,7 +550,7 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
         request.method() != Method::PUT && request.method() != Method::DELETE
     } else {
         request.method() != Method::GET
-            && !((user_info || clients || login || check || logout)
+            && !((user_info || clients || login || check || logout || slo)
                 && request.method() == Method::POST)
     } {
         let mut response = StatusCode::METHOD_NOT_ALLOWED.into_response();
@@ -556,7 +560,7 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
                 "POST"
             } else if client_id.is_some() {
                 "PUT, DELETE"
-            } else if user_info || clients || login || check || logout {
+            } else if user_info || clients || login || check || logout || slo {
                 "GET, POST"
             } else {
                 "GET"
@@ -566,7 +570,11 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
         );
         response
     } else if login_page {
-        static_response(&state, "index.html").await
+        handle_login_page(&state, request.uri().query(), request.headers()).await
+    } else if sso_status {
+        handle_sso_status(&state, request.headers()).await
+    } else if slo {
+        handle_slo(&state, request).await
     } else if let Some(asset) = asset_get {
         static_response(&state, asset).await
     } else if logout {
@@ -655,6 +663,242 @@ async fn endpoint(State(state): State<Arc<OidcState>>, request: Request, next: N
             .insert("x-correlation-id", correlation);
     }
     response
+}
+
+async fn handle_login_page(
+    state: &OidcState,
+    query: Option<&str>,
+    headers: &HeaderMap,
+) -> Response {
+    if let Some(check) = &state.check
+        && let Some(query_str) = query.filter(|q| !q.trim().is_empty())
+        && crate::http_sessions::bind_string(Some(query_str), "client_id").is_some()
+    {
+        let prompt = crate::http_sessions::bind_string(Some(query_str), "prompt");
+        if let Ok((params, client)) =
+            crate::oidc_authorize::validate_request(check, Some(query_str), headers).await
+        {
+            let redirect_uri = params.redirect_uri.as_deref();
+            if prompt.as_deref() != Some("login")
+                && !client.is_dynamic
+                && let Some(sso) = check.resolve_sso_session(headers).await
+            {
+                match check
+                    .allows_user_access(&sso.subject, params.resource.as_deref())
+                    .await
+                {
+                    Ok(true) => {
+                        if let Ok(location) = check
+                            .issue_sso_authorization_code(&params, &client.effective_scope, &sso)
+                            .await
+                            && let Ok(val) = location.parse()
+                        {
+                            let mut resp = StatusCode::FOUND.into_response();
+                            resp.headers_mut().insert(header::LOCATION, val);
+                            return crate::oidc_authorize::no_store(resp);
+                        }
+                    }
+                    Ok(false) => {
+                        if let Some(uri) = redirect_uri {
+                            let location = crate::oidc_authorize::build_error_redirect(
+                                uri,
+                                "access_denied",
+                                "Service access denied",
+                                params.state.as_deref(),
+                            );
+                            if let Ok(val) = location.parse() {
+                                let mut resp = StatusCode::FOUND.into_response();
+                                resp.headers_mut().insert(header::LOCATION, val);
+                                return crate::oidc_authorize::no_store(resp);
+                            }
+                        }
+                    }
+                    Err(()) => {}
+                }
+            }
+            if prompt.as_deref() == Some("none")
+                && let Some(uri) = redirect_uri
+            {
+                let location = crate::oidc_authorize::build_error_redirect(
+                    uri,
+                    "login_required",
+                    "Login required",
+                    params.state.as_deref(),
+                );
+                if let Ok(val) = location.parse() {
+                    let mut resp = StatusCode::FOUND.into_response();
+                    resp.headers_mut().insert(header::LOCATION, val);
+                    return crate::oidc_authorize::no_store(resp);
+                }
+            }
+        }
+    }
+    static_response(state, "index.html").await
+}
+
+async fn handle_sso_status(state: &OidcState, headers: &HeaderMap) -> Response {
+    let Some(check) = &state.check else {
+        return crate::oidc_authorize::no_store(crate::http_format::json(
+            StatusCode::OK,
+            serde_json::json!({"authenticated": false, "email": null}),
+            headers,
+        ));
+    };
+    let payload = match check.resolve_sso_session(headers).await {
+        Some(sso)
+            if check
+                .allows_user_access(&sso.subject, None)
+                .await
+                .unwrap_or(false) =>
+        {
+            serde_json::json!({"authenticated": true, "email": sso.subject})
+        }
+        _ => serde_json::json!({"authenticated": false, "email": null}),
+    };
+    crate::oidc_authorize::no_store(crate::http_format::json(StatusCode::OK, payload, headers))
+}
+
+fn validate_slo_return_url(raw: Option<&str>, issuer: &str) -> String {
+    let parsed_issuer = url::Url::parse(issuer).ok();
+    let issuer_host = parsed_issuer
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .map(str::to_ascii_lowercase);
+    let is_https_issuer = parsed_issuer
+        .as_ref()
+        .is_some_and(|u| u.scheme() == "https");
+    let default_url = match (is_https_issuer, issuer_host.as_deref()) {
+        (true, Some(host)) => format!("https://{host}/"),
+        _ => "/".to_owned(),
+    };
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return default_url;
+    };
+    if raw.chars().any(char::is_control) {
+        return default_url;
+    }
+    if raw.starts_with('/') && !raw.starts_with("//") && !raw.starts_with("/\\") {
+        return match (is_https_issuer, issuer_host.as_deref()) {
+            (true, Some(host)) => format!("https://{host}{raw}"),
+            _ => raw.to_owned(),
+        };
+    }
+    if let Ok(parsed) = url::Url::parse(raw)
+        && parsed.scheme() == "https"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && let Some(host) = parsed.host_str().map(str::to_ascii_lowercase)
+        && let Some(ref base_host) = issuer_host
+        && (host == *base_host || host == format!("finance.{base_host}"))
+    {
+        return parsed.into();
+    }
+    default_url
+}
+
+fn slo_finance_url(issuer: &str) -> Option<String> {
+    if let Ok(configured) = std::env::var("PASSI_SLO_FINANCE_URL") {
+        let trimmed = configured.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
+        }
+    }
+    let parsed = url::Url::parse(issuer).ok()?;
+    if parsed.scheme() == "https"
+        && parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("passi.cloud"))
+    {
+        return Some("https://finance.passi.cloud/auth/slo".to_owned());
+    }
+    None
+}
+
+async fn handle_slo(state: &OidcState, request: Request) -> Response {
+    if request
+        .headers()
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("cross-site"))
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let method = request.method().clone();
+    let query_str = request.uri().query().unwrap_or("").to_owned();
+    let headers = request.headers().clone();
+
+    let mut form_fields: Vec<(String, String)> = Vec::new();
+    if method == Method::POST {
+        let media = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if media.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            && let Ok(bytes) = axum::body::to_bytes(request.into_body(), 16_384).await
+        {
+            form_fields = url::form_urlencoded::parse(&bytes).into_owned().collect();
+        }
+    }
+    let query_fields: Vec<(String, String)> = url::form_urlencoded::parse(query_str.as_bytes())
+        .into_owned()
+        .collect();
+    let param = |name: &str| -> Option<String> {
+        form_fields
+            .iter()
+            .chain(query_fields.iter())
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.clone())
+            .filter(|v| !v.trim().is_empty())
+    };
+    let return_url = validate_slo_return_url(param("return_url").as_deref(), &state.issuer);
+    let from = param("from").unwrap_or_default();
+
+    if let Some(check) = &state.check {
+        let _ = check.revoke_sso_session(&headers).await;
+    }
+
+    let secure = state.issuer.starts_with("https://");
+    let secure_attr = if secure { "; Secure" } else { "" };
+    let location = if !from.eq_ignore_ascii_case("finance")
+        && let Some(finance_slo) = slo_finance_url(&state.issuer)
+    {
+        format!(
+            "{finance_slo}?return_url={}",
+            crate::oidc_authorize::escape(&return_url)
+        )
+    } else {
+        return_url
+    };
+
+    let mut response = StatusCode::FOUND.into_response();
+    if let Ok(val) = location.parse() {
+        response.headers_mut().insert(header::LOCATION, val);
+    }
+    let mut expire = |name: &str, path: &str| {
+        if let Ok(val) = format!(
+            "{name}=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path={path}; HttpOnly; SameSite=Lax{secure_attr}"
+        )
+        .parse()
+        {
+            response.headers_mut().append(header::SET_COOKIE, val);
+        }
+    };
+    expire(crate::oidc_check::SSO_COOKIE_NAME, "/openidc");
+    expire("Passi-Login-Session", "/");
+    expire(".AspNetCore.Cookies", "/");
+    for chunk in 1..=10 {
+        expire(&format!(".AspNetCore.CookiesC{chunk}"), "/");
+    }
+    expire(".AspNetCore.Cookies", "/mailler");
+    expire(".Passi.Mail.Session", "/");
+    for chunk in 1..=10 {
+        expire(&format!(".Passi.Mail.SessionC{chunk}"), "/");
+    }
+    crate::oidc_authorize::no_store(response)
 }
 
 fn peer_ip(request: &Request) -> Option<IpAddr> {
@@ -936,5 +1180,103 @@ mod metadata_tests {
             .unwrap();
         assert_eq!(post.status(), StatusCode::METHOD_NOT_ALLOWED);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn slo_return_url_allows_only_local_passi_and_finance_origins() {
+        let issuer = "https://passi.cloud/openidc";
+        assert_eq!(
+            validate_slo_return_url(None, issuer),
+            "https://passi.cloud/"
+        );
+        assert_eq!(
+            validate_slo_return_url(Some("/mailler/"), issuer),
+            "https://passi.cloud/mailler/"
+        );
+        assert_eq!(
+            validate_slo_return_url(Some("https://finance.passi.cloud/auth/login"), issuer),
+            "https://finance.passi.cloud/auth/login"
+        );
+        assert_eq!(
+            validate_slo_return_url(Some("https://evil.example/phish"), issuer),
+            "https://passi.cloud/"
+        );
+        assert_eq!(
+            validate_slo_return_url(Some("//evil.example/"), issuer),
+            "https://passi.cloud/"
+        );
+        assert_eq!(
+            slo_finance_url(issuer).as_deref(),
+            Some("https://finance.passi.cloud/auth/slo")
+        );
+    }
+
+    #[tokio::test]
+    async fn slo_rejects_cross_site_and_expires_all_passi_cookies() {
+        use axum::body::Body;
+
+        let mut s = state();
+        s.issuer = "https://passi.cloud/openidc".into();
+        let listener = "127.0.0.1:5088".parse().unwrap();
+        s.logout = crate::oidc_logout::Logout::from_environment(listener, &s.issuer)
+            .await
+            .unwrap();
+        // Force route active via synthetic logout handle or direct handle_slo test:
+        let cross_req = Request::builder()
+            .method(Method::POST)
+            .uri("/openidc/slo")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap();
+        let cross_resp = handle_slo(&s, cross_req).await;
+        assert_eq!(cross_resp.status(), StatusCode::FORBIDDEN);
+
+        let ok_req = Request::builder()
+            .method(Method::POST)
+            .uri("/openidc/slo")
+            .header("sec-fetch-site", "same-origin")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("return_url=%2Fmailler%2F"))
+            .unwrap();
+        let ok_resp = handle_slo(&s, ok_req).await;
+        assert_eq!(ok_resp.status(), StatusCode::FOUND);
+        assert_eq!(
+            ok_resp.headers().get(header::LOCATION).unwrap(),
+            "https://finance.passi.cloud/auth/slo?return_url=https%3A%2F%2Fpassi.cloud%2Fmailler%2F"
+        );
+        let cookies: Vec<&str> = ok_resp
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect();
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with("Passi.Sso=;") && c.contains("Path=/openidc"))
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with(".AspNetCore.Cookies=;") && c.contains("Path=/;"))
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c.starts_with(".Passi.Mail.Session=;") && c.contains("Path=/;"))
+        );
+
+        let from_finance = Request::builder()
+            .method(Method::GET)
+            .uri("/openidc/slo?from=finance&return_url=https%3A%2F%2Ffinance.passi.cloud%2Fauth%2Flogin")
+            .header("sec-fetch-site", "same-site")
+            .body(Body::empty())
+            .unwrap();
+        let fin_resp = handle_slo(&s, from_finance).await;
+        assert_eq!(fin_resp.status(), StatusCode::FOUND);
+        assert_eq!(
+            fin_resp.headers().get(header::LOCATION).unwrap(),
+            "https://finance.passi.cloud/auth/login"
+        );
     }
 }

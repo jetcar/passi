@@ -597,77 +597,83 @@ impl WebLogin {
             }
         };
         let session = find("sessionId").unwrap_or_default();
-        let mut session_url = self.origin.join("passiapi/api/Auth/session").ok()?;
-        session_url.query_pairs_mut().extend_pairs([
-            ("sessionId", session.as_str()),
-            ("thumbprint", thumb.as_str()),
-            ("username", username.as_str()),
-        ]);
-        let request = self
-            .client
-            .get(session_url)
-            .header("custom_trace_id", uuid::Uuid::new_v4().to_string());
-        let response = crate::observability::send_traced(
-            &self.client,
-            "GET /passiapi/api/Auth/session",
-            request,
-        )
-        .await;
-        let response = match response {
-            Ok(value) => value,
-            Err(error) => return fail(&format!("session transport: {error}")),
-        };
         let mut claims = Vec::new();
-        if response.status().is_success() {
-            let proof: Value = match response.json().await {
-                Ok(value) => value,
-                Err(error) => return fail(&format!("session json: {error}")),
-            };
-            let field = |kind: &str| {
-                proof
-                    .as_object()
-                    .and_then(|body| {
-                        body.iter()
-                            .find(|(name, _)| name.eq_ignore_ascii_case(kind))
-                            .map(|(_, value)| value)
-                    })
-                    .and_then(Value::as_str)
-            };
-            let cert = match field("PublicCert") {
-                Some(value) => value,
-                None => return fail("session proof missing PublicCert"),
-            };
-            let signature = match field("SignedHash") {
-                Some(value) => value,
-                None => return fail("session proof missing SignedHash"),
-            };
-            match crate::signature::verify_strict(&pending.nonce, signature, cert) {
-                Ok(true) => {}
-                Ok(false) => return fail("session proof signature invalid"),
-                Err(()) => return fail("session proof signature malformed"),
+        if session.is_empty() {
+            if let Err(detail) = self.verify_sso_id_token(id, &pending.nonce).await {
+                return fail(detail);
             }
-            let certificate = match crate::signature::decode_base64(cert)
-                .and_then(|bytes| crate::signature::certificate(&bytes))
-            {
-                Some(value) => value,
-                None => return fail("session proof certificate malformed"),
+        } else {
+            let mut session_url = self.origin.join("passiapi/api/Auth/session").ok()?;
+            session_url.query_pairs_mut().extend_pairs([
+                ("sessionId", session.as_str()),
+                ("thumbprint", thumb.as_str()),
+                ("username", username.as_str()),
+            ]);
+            let request = self
+                .client
+                .get(session_url)
+                .header("custom_trace_id", uuid::Uuid::new_v4().to_string());
+            let response = crate::observability::send_traced(
+                &self.client,
+                "GET /passiapi/api/Auth/session",
+                request,
+            )
+            .await;
+            let response = match response {
+                Ok(value) => value,
+                Err(error) => return fail(&format!("session transport: {error}")),
             };
-            let before: DateTime<Local> = certificate
-                .tbs_certificate
-                .validity
-                .not_before
-                .to_system_time()
-                .into();
-            let after: DateTime<Local> = certificate
-                .tbs_certificate
-                .validity
-                .not_after
-                .to_system_time()
-                .into();
-            claims.push(("PublicCert".into(), cert.into()));
-            // Current reference host is en-US; other culture formats remain a gap.
-            claims.push(("ValidFrom".into(), before.format("%-m/%-d/%Y").to_string()));
-            claims.push(("ValidTo".into(), after.format("%-m/%-d/%Y").to_string()));
+            if response.status().is_success() {
+                let proof: Value = match response.json().await {
+                    Ok(value) => value,
+                    Err(error) => return fail(&format!("session json: {error}")),
+                };
+                let field = |kind: &str| {
+                    proof
+                        .as_object()
+                        .and_then(|body| {
+                            body.iter()
+                                .find(|(name, _)| name.eq_ignore_ascii_case(kind))
+                                .map(|(_, value)| value)
+                        })
+                        .and_then(Value::as_str)
+                };
+                let cert = match field("PublicCert") {
+                    Some(value) => value,
+                    None => return fail("session proof missing PublicCert"),
+                };
+                let signature = match field("SignedHash") {
+                    Some(value) => value,
+                    None => return fail("session proof missing SignedHash"),
+                };
+                match crate::signature::verify_strict(&pending.nonce, signature, cert) {
+                    Ok(true) => {}
+                    Ok(false) => return fail("session proof signature invalid"),
+                    Err(()) => return fail("session proof signature malformed"),
+                }
+                let certificate = match crate::signature::decode_base64(cert)
+                    .and_then(|bytes| crate::signature::certificate(&bytes))
+                {
+                    Some(value) => value,
+                    None => return fail("session proof certificate malformed"),
+                };
+                let before: DateTime<Local> = certificate
+                    .tbs_certificate
+                    .validity
+                    .not_before
+                    .to_system_time()
+                    .into();
+                let after: DateTime<Local> = certificate
+                    .tbs_certificate
+                    .validity
+                    .not_after
+                    .to_system_time()
+                    .into();
+                claims.push(("PublicCert".into(), cert.into()));
+                // Current reference host is en-US; other culture formats remain a gap.
+                claims.push(("ValidFrom".into(), before.format("%-m/%-d/%Y").to_string()));
+                claims.push(("ValidTo".into(), after.format("%-m/%-d/%Y").to_string()));
+            }
         }
         let email = find(EMAIL);
         let name = find(NAME);
@@ -753,6 +759,133 @@ impl WebLogin {
         );
         Some(response)
     }
+    async fn verify_sso_id_token(
+        &self,
+        token: &str,
+        expected_nonce: &str,
+    ) -> Result<(), &'static str> {
+        let jwks_url = self
+            .origin
+            .join("openidc/.well-known/jwks")
+            .map_err(|_| "invalid jwks url")?;
+        let request = self
+            .client
+            .get(jwks_url)
+            .header("custom_trace_id", uuid::Uuid::new_v4().to_string());
+        let response = crate::observability::send_traced(
+            &self.client,
+            "GET /openidc/.well-known/jwks",
+            request,
+        )
+        .await
+        .map_err(|_| "jwks transport failed")?;
+        if !response.status().is_success() {
+            return Err("jwks status failed");
+        }
+        let jwks: Value = response.json().await.map_err(|_| "jwks json invalid")?;
+        let expected_issuer = format!("{}openidc", self.origin.as_str());
+        verify_id_token_with_jwks(
+            token,
+            &jwks,
+            expected_issuer.trim_end_matches('/'),
+            &self.client_id,
+            expected_nonce,
+            Utc::now().timestamp(),
+        )
+    }
+}
+
+fn verify_id_token_with_jwks(
+    token: &str,
+    jwks: &Value,
+    expected_issuer: &str,
+    expected_client_id: &str,
+    expected_nonce: &str,
+    now_ts: i64,
+) -> Result<(), &'static str> {
+    use rsa::{BoxedUint, Pkcs1v15Sign, RsaPublicKey};
+    let parts: Vec<&str> = token.split('.').collect();
+    if parts.len() != 3 {
+        return Err("id_token malformed");
+    }
+    let header_json: Value = URL_SAFE_NO_PAD
+        .decode(parts[0])
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("id_token header invalid")?;
+    if header_json.get("alg").and_then(Value::as_str) != Some("RS256") {
+        return Err("id_token alg must be RS256");
+    }
+    let kid = header_json.get("kid").and_then(Value::as_str);
+    let payload: Value = URL_SAFE_NO_PAD
+        .decode(parts[1])
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .ok_or("id_token payload invalid")?;
+    let sig = URL_SAFE_NO_PAD
+        .decode(parts[2])
+        .map_err(|_| "id_token signature decode failed")?;
+    let keys = jwks
+        .get("keys")
+        .and_then(Value::as_array)
+        .ok_or("jwks missing keys")?;
+    let signing_input = format!("{}.{}", parts[0], parts[1]);
+    let digest = Sha256::digest(signing_input.as_bytes());
+    let mut verified = false;
+    for key in keys {
+        if key.get("kty").and_then(Value::as_str) != Some("RSA") {
+            continue;
+        }
+        if let Some(expected_kid) = kid
+            && key.get("kid").and_then(Value::as_str) != Some(expected_kid)
+        {
+            continue;
+        }
+        let (Some(n_b64), Some(e_b64)) = (
+            key.get("n").and_then(Value::as_str),
+            key.get("e").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        let (Ok(n), Ok(e)) = (URL_SAFE_NO_PAD.decode(n_b64), URL_SAFE_NO_PAD.decode(e_b64)) else {
+            continue;
+        };
+        if let Ok(pub_key) = RsaPublicKey::new(
+            BoxedUint::from_be_slice_vartime(&n),
+            BoxedUint::from_be_slice_vartime(&e),
+        ) && pub_key
+            .verify(Pkcs1v15Sign::new::<Sha256>(), &digest, &sig)
+            .is_ok()
+        {
+            verified = true;
+            break;
+        }
+    }
+    if !verified {
+        return Err("id_token signature invalid");
+    }
+    if payload.get("iss").and_then(Value::as_str) != Some(expected_issuer) {
+        return Err("id_token issuer mismatch");
+    }
+    let aud_ok = match payload.get("aud") {
+        Some(Value::String(s)) => s == expected_client_id,
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_client_id)),
+        _ => false,
+    };
+    if !aud_ok {
+        return Err("id_token audience mismatch");
+    }
+    let exp = payload
+        .get("exp")
+        .and_then(Value::as_i64)
+        .ok_or("id_token missing exp")?;
+    if exp <= now_ts {
+        return Err("id_token expired");
+    }
+    if payload.get("nonce").and_then(Value::as_str) != Some(expected_nonce) {
+        return Err("id_token nonce mismatch");
+    }
+    Ok(())
 }
 fn random(size: usize) -> String {
     let mut bytes = vec![0; size];

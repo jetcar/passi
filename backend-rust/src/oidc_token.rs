@@ -27,6 +27,7 @@ pub struct TokenExchange {
     key: RsaPrivateKey,
     kid: String,
     issuer: String,
+    is_production: bool,
 }
 pub fn configured() -> bool {
     [
@@ -215,6 +216,7 @@ impl TokenExchange {
             key,
             kid,
             issuer: issuer.into(),
+            is_production: false,
         }))
     }
 
@@ -277,6 +279,7 @@ impl TokenExchange {
             key,
             kid,
             issuer: issuer.into(),
+            is_production: true,
         }))
     }
 
@@ -463,6 +466,18 @@ impl TokenExchange {
             ) {
                 return error(headers, StatusCode::BAD_REQUEST, "invalid_target", None);
             }
+            if self.is_production
+                && let Some(ref subj) = record.subject
+            {
+                let rev_key = crate::oidc_check::revoked_before_key(subj);
+                match self.redis.get::<i64>(&rev_key).await {
+                    Ok(Some(revoked_before)) if record.issued_at.unwrap_or(0) <= revoked_before => {
+                        return invalid("Refresh token has been revoked");
+                    }
+                    Ok(_) => {}
+                    Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
             (
                 record.subject,
                 record.scopes,
@@ -514,6 +529,7 @@ impl TokenExchange {
             scopes,
             expires_at: expiry(),
             claims,
+            issued_at: self.is_production.then(|| Utc::now().timestamp()),
         };
         if self
             .redis

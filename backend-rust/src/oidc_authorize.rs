@@ -121,14 +121,14 @@ fn append_field(buf: &mut String, value: Option<&str>) {
     }
 }
 
-fn sha256_hex_upper(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex_upper(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02X}"))
         .collect()
 }
 
-fn random_token() -> Result<String, ()> {
+pub(crate) fn random_token() -> Result<String, ()> {
     let mut bytes = [0u8; 32];
     OsRng.try_fill_bytes(&mut bytes).map_err(|_| ())?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
@@ -209,7 +209,7 @@ fn is_s256_challenge(challenge: &str, method: Option<&str>) -> bool {
         .is_ok_and(|bytes| bytes.len() == 32)
 }
 
-fn escape(value: &str) -> String {
+pub(crate) fn escape(value: &str) -> String {
     value
         .bytes()
         .map(|b| {
@@ -222,7 +222,7 @@ fn escape(value: &str) -> String {
         .collect()
 }
 
-fn build_error_redirect(
+pub(crate) fn build_error_redirect(
     redirect_uri: &str,
     error: &str,
     description: &str,
@@ -264,7 +264,7 @@ fn auth_error(
     )
 }
 
-fn no_store(mut response: Response) -> Response {
+pub(crate) fn no_store(mut response: Response) -> Response {
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     headers.insert(header::PRAGMA, "no-cache".parse().unwrap());
@@ -275,14 +275,14 @@ fn fixed_time_eq(left: &str, right: &str) -> bool {
     left.len() == right.len() && bool::from(left.as_bytes().ct_eq(right.as_bytes()))
 }
 
-struct ValidatedClient {
-    display_name: String,
-    allowed_scopes: Vec<String>,
-    effective_scope: String,
-    is_dynamic: bool,
+pub(crate) struct ValidatedClient {
+    pub(crate) display_name: String,
+    pub(crate) allowed_scopes: Vec<String>,
+    pub(crate) effective_scope: String,
+    pub(crate) is_dynamic: bool,
 }
 
-async fn validate_request(
+pub(crate) async fn validate_request(
     check: &CheckBackend,
     query: Option<&str>,
     headers: &HeaderMap,

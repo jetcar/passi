@@ -44,6 +44,8 @@ pub struct RefreshToken {
     pub scopes: Vec<String>,
     pub expires_at: String,
     pub claims: IndexMap<String, Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issued_at: Option<i64>,
 }
 
 /// Match Newtonsoft object JSON followed by ServiceStack's JSON string encoding.
@@ -85,6 +87,18 @@ mod user_access_wire_tests {
         assert_eq!(
             refresh.resource.as_deref(),
             Some("https://finance.passi.cloud/mcp")
+        );
+        assert_eq!(refresh.issued_at, None);
+        let wire_without_issued = encode(&refresh).unwrap();
+        assert!(!wire_without_issued.contains("IssuedAt"));
+
+        let mut with_issued = refresh.clone();
+        with_issued.issued_at = Some(1_700_000_000);
+        let wire_with_issued = encode(&with_issued).unwrap();
+        assert!(wire_with_issued.contains("IssuedAt"));
+        assert_eq!(
+            decode::<RefreshToken>(&wire_with_issued).unwrap(),
+            with_issued
         );
     }
 }

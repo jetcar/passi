@@ -1405,6 +1405,15 @@ async fn web_logout(state: &NewsState, request: Request) -> Response {
             .unwrap_or_else(|_| "/".parse().unwrap()),
     );
     headers.insert(header::SET_COOKIE, ".AspNetCore.Cookies=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; secure; samesite=lax; httponly".parse().unwrap());
+    for chunk in 1..=10 {
+        if let Ok(val) = format!(
+            ".AspNetCore.CookiesC{chunk}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; secure; samesite=lax; httponly"
+        )
+        .parse()
+        {
+            headers.append(header::SET_COOKIE, val);
+        }
+    }
     headers.insert(header::CACHE_CONTROL, "no-store, no-cache".parse().unwrap());
     headers.insert(header::PRAGMA, "no-cache".parse().unwrap());
     headers.insert(

@@ -8,7 +8,7 @@ const en = {
   navigation: {
     toggle: 'Toggle navigation', home: 'Home', news: 'News', products: 'Products', allProducts: 'All Products',
     smartHome: 'Smart Home', userInfo: 'User Info', userManagement: 'User access', oauthApps: 'My OAuth apps', about: 'About', webmail: 'Webmail', contact: 'Contact',
-    privacy: 'Privacy', login: 'Login', logout: 'Logout',
+    privacy: 'Privacy', login: 'Sign in', logout: 'Sign out',
   },
   footer: {
     description: 'Passwordless authentication made simple. Secure, seamless, and built on open standards.',

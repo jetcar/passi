@@ -435,7 +435,7 @@ impl TokenExchange {
                 .get("IsPublicClient")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            if !(public && !has_secret) {
+            if refresh_requires_secret_check(confidential, public, has_secret) {
                 match self.valid_secret(id.as_deref(), secret.as_deref()).await {
                     Ok(true) => {}
                     Ok(false) => {
@@ -858,11 +858,25 @@ mod claim_collision_tests {
     }
 }
 
+fn refresh_requires_secret_check(confidential: bool, public: bool, has_secret: bool) -> bool {
+    !((!confidential || public) && !has_secret)
+}
+
 #[cfg(test)]
 mod production_config_tests {
     use super::{
-        validate_production_database, validate_production_issuer, validate_production_redis,
+        refresh_requires_secret_check, validate_production_database, validate_production_issuer,
+        validate_production_redis,
     };
+
+    #[test]
+    fn refresh_secret_check_allows_non_confidential_without_secret() {
+        assert!(!refresh_requires_secret_check(false, false, false));
+        assert!(!refresh_requires_secret_check(false, true, false));
+        assert!(refresh_requires_secret_check(false, false, true));
+        assert!(refresh_requires_secret_check(true, false, false));
+        assert!(refresh_requires_secret_check(true, false, true));
+    }
 
     #[test]
     fn production_redis_accepts_internal_and_tls_endpoints() {

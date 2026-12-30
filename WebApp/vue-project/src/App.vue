@@ -219,7 +219,7 @@ onUnmounted(() => {
                         <span v-if="userEmail" class="passi-eco-user">{{ userEmail }}</span>
                         <label class="visually-hidden" for="locale-selector">{{ $t('common.language') }}</label>
                         <select id="locale-selector" v-model="selectedLocale" class="passi-eco-select"
-                                :aria-label="$t('accessibility.languageSelector')" @change="closeMobileMenu">
+                                :aria-label="$t('common.language')" @change="closeMobileMenu">
                             <option v-for="option in localeOptions" :key="option.code" :value="option.code">
                                 {{ option.label }}
                             </option>

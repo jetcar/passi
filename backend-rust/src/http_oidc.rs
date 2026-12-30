@@ -894,9 +894,16 @@ async fn handle_slo(state: &OidcState, request: Request) -> Response {
         expire(&format!(".AspNetCore.CookiesC{chunk}"), "/");
     }
     expire(".AspNetCore.Cookies", "/mailler");
+    for chunk in 1..=10 {
+        expire(&format!(".AspNetCore.CookiesC{chunk}"), "/mailler");
+    }
     expire(".Passi.Mail.Session", "/");
     for chunk in 1..=10 {
         expire(&format!(".Passi.Mail.SessionC{chunk}"), "/");
+    }
+    expire(".Passi.Mail.Session", "/mailler");
+    for chunk in 1..=10 {
+        expire(&format!(".Passi.Mail.SessionC{chunk}"), "/mailler");
     }
     crate::oidc_authorize::no_store(response)
 }

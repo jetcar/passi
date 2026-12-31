@@ -46,6 +46,11 @@ pub const MIGRATIONS: &[Migration] = &[
         mode: ExecutionMode::NonTransactional,
         sql: include_str!("../migrations/20261231_admin_users_pagination_indexes.sql"),
     },
+    Migration {
+        id: "20261231_expand_user_service_access",
+        mode: ExecutionMode::Transactional,
+        sql: include_str!("../migrations/20261231_expand_user_service_access.sql"),
+    },
 ];
 
 /// Connects to PostgreSQL on a dedicated connection and applies all pending migrations.
@@ -540,6 +545,20 @@ mod tests {
                 "IX_Invitations_Unconfirmed_UserId",
             ]
         );
+
+        let expand = MIGRATIONS
+            .iter()
+            .find(|m| m.id == "20261231_expand_user_service_access")
+            .expect("expand_user_service_access migration");
+        assert_eq!(expand.mode, ExecutionMode::Transactional);
+        let expand_stmts: Vec<_> = split_sql_statements(expand.sql)
+            .into_iter()
+            .filter(|s| !is_transaction_control(s))
+            .collect();
+        assert_eq!(expand_stmts.len(), 3);
+        assert!(expand_stmts[0].starts_with("ALTER TABLE \"UserServiceAccess\""));
+        assert!(expand_stmts[1].starts_with("ALTER TABLE \"UserAccessAudit\""));
+        assert!(expand_stmts[2].starts_with("INSERT INTO \"UserServiceAccess\""));
     }
 
     #[test]

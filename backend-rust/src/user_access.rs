@@ -6,8 +6,25 @@
 
 use crate::pg_pool::ReconnectingClient;
 
+pub const ALL_SERVICE_IDS: [&str; 9] = [
+    "passi",
+    "mailer",
+    "smarthome",
+    "finance",
+    "git",
+    "secrets",
+    "analytics",
+    "rdc",
+    "monitor",
+];
+
 pub const FINANCE_RESOURCE: &str = "https://finance.passi.cloud/mcp";
 pub const MAILER_RESOURCE: &str = "https://mail.passi.cloud";
+pub const GIT_RESOURCE: &str = "https://git.passi.cloud";
+pub const SECRETS_RESOURCE: &str = "https://secrets.passi.cloud";
+pub const ANALYTICS_RESOURCE: &str = "https://passi.cloud/analytics";
+pub const RDC_RESOURCE: &str = "https://passi.cloud/rdc";
+pub const MONITOR_RESOURCE: &str = "https://monitor.passi.cloud/mcp";
 
 pub struct UserAccessPolicy {
     database: ReconnectingClient,
@@ -114,7 +131,7 @@ impl UserAccessPolicy {
 }
 
 pub fn default_service_enabled(service: &str) -> bool {
-    !matches!(service, "mailer" | "smarthome")
+    matches!(service, "passi" | "finance")
 }
 
 fn validate_contract_connection(connection: &str, run: &str) -> Result<(), &'static str> {
@@ -150,8 +167,13 @@ pub fn service_id(resource: Option<&str>) -> Option<&'static str> {
         None => Some("passi"),
         Some(FINANCE_RESOURCE) => Some("finance"),
         Some(MAILER_RESOURCE) => Some("mailer"),
+        Some(GIT_RESOURCE) => Some("git"),
+        Some(SECRETS_RESOURCE) => Some("secrets"),
+        Some(ANALYTICS_RESOURCE) => Some("analytics"),
+        Some(RDC_RESOURCE) => Some("rdc"),
+        Some(MONITOR_RESOURCE) => Some("monitor"),
         // Passi's SmartHome API and BFF are part of the Passi application and
-        // use the core account grant rather than a separate OIDC audience.
+        // check UserServiceAccess directly rather than using a separate OIDC audience.
         _ => None,
     }
 }
@@ -165,8 +187,8 @@ pub fn resource_matches(granted: Option<&str>, requested: Option<&str>) -> bool 
 #[cfg(test)]
 mod tests {
     use super::{
-        FINANCE_RESOURCE, MAILER_RESOURCE, resource_matches, service_id,
-        validate_contract_connection,
+        ANALYTICS_RESOURCE, FINANCE_RESOURCE, GIT_RESOURCE, MAILER_RESOURCE, MONITOR_RESOURCE,
+        RDC_RESOURCE, SECRETS_RESOURCE, resource_matches, service_id, validate_contract_connection,
     };
 
     #[test]
@@ -174,16 +196,39 @@ mod tests {
         assert_eq!(service_id(None), Some("passi"));
         assert_eq!(service_id(Some(FINANCE_RESOURCE)), Some("finance"));
         assert_eq!(service_id(Some(MAILER_RESOURCE)), Some("mailer"));
+        assert_eq!(service_id(Some(GIT_RESOURCE)), Some("git"));
+        assert_eq!(service_id(Some(SECRETS_RESOURCE)), Some("secrets"));
+        assert_eq!(service_id(Some(ANALYTICS_RESOURCE)), Some("analytics"));
+        assert_eq!(service_id(Some(RDC_RESOURCE)), Some("rdc"));
+        assert_eq!(service_id(Some(MONITOR_RESOURCE)), Some("monitor"));
         assert_eq!(service_id(Some("https://other.invalid")), None);
         assert_eq!(service_id(Some("https://mail.passi.cloud/")), None);
+        assert_eq!(service_id(Some("https://git.passi.cloud/extra")), None);
+        assert_eq!(
+            service_id(Some("https://monitor.passi.cloud/mcp/extra")),
+            None
+        );
     }
 
     #[test]
-    fn default_service_access_disables_mailer_and_smarthome() {
+    fn default_service_access_enables_only_legacy_passi_and_finance() {
         assert!(super::default_service_enabled("passi"));
         assert!(super::default_service_enabled("finance"));
-        assert!(!super::default_service_enabled("mailer"));
-        assert!(!super::default_service_enabled("smarthome"));
+        for disabled in [
+            "mailer",
+            "smarthome",
+            "git",
+            "secrets",
+            "analytics",
+            "rdc",
+            "monitor",
+            "unknown",
+        ] {
+            assert!(
+                !super::default_service_enabled(disabled),
+                "{disabled} must default to disabled"
+            );
+        }
     }
 
     #[test]

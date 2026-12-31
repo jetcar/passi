@@ -794,12 +794,8 @@ async fn confirm_in_transaction(
                 .await?
                 .try_get(0)?;
             if has_service_access {
-                for (service, enabled) in [
-                    ("passi", true),
-                    ("mailer", false),
-                    ("smarthome", false),
-                    ("finance", false),
-                ] {
+                for service in crate::user_access::ALL_SERVICE_IDS {
+                    let enabled = service == "passi";
                     tx.execute(
                         r#"INSERT INTO "UserServiceAccess" ("UserId","ServiceId","IsEnabled","ModifiedAt","ModifiedBy")
                            VALUES ($1,$2,$3,$4,'system:oauth-signup')"#,

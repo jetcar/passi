@@ -196,7 +196,10 @@ fn allowed_resources() -> Vec<String> {
 fn is_resource_allowed(resource: Option<&str>) -> bool {
     match resource {
         None => true,
-        Some(r) => allowed_resources().iter().any(|allowed| allowed == r),
+        Some(r) => {
+            crate::user_access::service_id(Some(r)).is_some()
+                || allowed_resources().iter().any(|allowed| allowed == r)
+        }
     }
 }
 
@@ -920,5 +923,35 @@ mod tests {
             a.request_hash(Some("openid")),
             b.request_hash(Some("openid"))
         );
+    }
+
+    #[test]
+    fn allows_builtin_service_resources_and_rejects_unknown() {
+        assert!(is_resource_allowed(None));
+        for resource in [
+            crate::user_access::FINANCE_RESOURCE,
+            crate::user_access::MAILER_RESOURCE,
+            crate::user_access::GIT_RESOURCE,
+            crate::user_access::SECRETS_RESOURCE,
+            crate::user_access::ANALYTICS_RESOURCE,
+            crate::user_access::RDC_RESOURCE,
+            crate::user_access::MONITOR_RESOURCE,
+        ] {
+            assert!(
+                is_resource_allowed(Some(resource)),
+                "expected built-in resource {resource} to be allowed"
+            );
+        }
+        for unknown in [
+            "https://evil.example",
+            "https://git.passi.cloud/",
+            "https://secrets.passi.cloud/admin",
+            "https://monitor.passi.cloud/admin",
+        ] {
+            assert!(
+                !is_resource_allowed(Some(unknown)),
+                "expected unknown resource {unknown} to be rejected"
+            );
+        }
     }
 }

@@ -18,7 +18,7 @@ const forbidden = ref(false)
 const pending = ref(new Set())
 let searchTimer
 
-const serviceIds = ['passi', 'mailer', 'smarthome', 'finance']
+const serviceIds = ['passi', 'mailer', 'smarthome', 'finance', 'git', 'secrets', 'analytics', 'rdc', 'monitor']
 const statusOptions = ['all', 'active', 'pending_confirmation', 'suspended']
 const sortOptions = ['created', 'email', 'last_session']
 const canGoBack = computed(() => page.value > 0)

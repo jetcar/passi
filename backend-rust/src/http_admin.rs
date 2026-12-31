@@ -272,7 +272,10 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
         || path
             .to_ascii_lowercase()
             .starts_with("/passiapi/api/admin/users/");
-    if !logout && !users_legacy && !users_api {
+    let self_service_api = path
+        .to_ascii_lowercase()
+        .starts_with("/passiapi/api/useraccess/services/");
+    if !logout && !users_legacy && !users_api && !self_service_api {
         return next.run(request).await;
     }
     // Authentication and sliding renewal precede endpoint selection and policy.
@@ -312,6 +315,8 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
         response
     } else if logout {
         logout_response(request.headers())
+    } else if self_service_api {
+        self_service_access(&state, request.headers(), request.uri().path()).await
     } else if users_api {
         manage_users(&state, request).await
     } else {
@@ -340,7 +345,7 @@ async fn dispatch(State(state): State<Arc<AdminState>>, request: Request, next: 
     response
 }
 
-const SERVICE_IDS: [&str; 4] = ["passi", "mailer", "smarthome", "finance"];
+const SERVICE_IDS: [&str; 9] = crate::user_access::ALL_SERVICE_IDS;
 const ADMIN_USERS_PATH: &str = "/passiapi/api/Admin/Users";
 const CSRF_COOKIE: &str = "PassiAdminCsrf";
 const WEB_AUTH_PURPOSES: [&str; 4] = [
@@ -373,35 +378,91 @@ fn admin_actor(ticket: &CookieTicket) -> Option<&str> {
         })
 }
 
+async fn authenticate_session_actor(state: &AdminState, headers: &HeaderMap) -> Option<String> {
+    let session_cookie = cookie(headers)?;
+    let keys = state.keys_for_cookie(&session_cookie).await;
+    let now = Utc::now();
+    let ticket = keys
+        .as_ref()
+        .and_then(|keys| {
+            keys.authenticate(&session_cookie, now).or_else(|| {
+                keys.authenticate_with_purposes(&session_cookie, &WEB_AUTH_PURPOSES, now)
+            })
+        })
+        .or_else(|| {
+            let web_keys = state.web_keys.as_ref()?.current();
+            web_keys.authenticate_with_purposes(&session_cookie, &WEB_AUTH_PURPOSES, now)
+        });
+    let ticket = ticket.as_ref().filter(|ticket| ticket.is_authenticated())?;
+    admin_actor(ticket).map(str::to_owned)
+}
+
+fn parse_self_service_target(path: &str) -> Result<&'static str, StatusCode> {
+    let segments = path.trim_end_matches('/').split('/').collect::<Vec<_>>();
+    if segments.len() != 6
+        || !segments[1].eq_ignore_ascii_case("passiapi")
+        || !segments[2].eq_ignore_ascii_case("api")
+        || !segments[3].eq_ignore_ascii_case("UserAccess")
+        || !segments[4].eq_ignore_ascii_case("services")
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    SERVICE_IDS
+        .iter()
+        .copied()
+        .find(|known| *known == segments[5])
+        .ok_or(StatusCode::NOT_FOUND)
+}
+
+async fn self_service_access(state: &AdminState, headers: &HeaderMap, path: &str) -> Response {
+    let service = match parse_self_service_target(path) {
+        Ok(service) => service,
+        Err(status) => {
+            return crate::http_format::json(status, json!({"error":"not_found"}), headers);
+        }
+    };
+    let Some(actor) = authenticate_session_actor(state, headers).await else {
+        return unauthorized(headers);
+    };
+    let default_enabled = crate::user_access::default_service_enabled(service);
+    let allowed = match state
+        .database
+        .query_one(
+            r#"SELECT COALESCE(COUNT(DISTINCT u."Id") = 1 AND BOOL_AND(
+                NOT COALESCE(a."IsSuspended", false)
+                AND COALESCE((SELECT i."IsConfirmed" FROM "Invitations" i
+                    WHERE i."UserId"=u."Id" ORDER BY i."CreationTime" DESC, i."Id" DESC LIMIT 1), true)
+                AND COALESCE(g."IsEnabled", $3)
+            ), false)
+            FROM "Users" u
+            LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
+            LEFT JOIN "UserServiceAccess" g ON g."UserId"=u."Id" AND g."ServiceId"=$2
+            WHERE lower(u."EmailHash")=lower($1)"#,
+            &[&actor, &service, &default_enabled],
+        )
+        .await
+    {
+        Ok(row) => row.get::<_, bool>(0),
+        Err(_) => return failure("User access database operation failed"),
+    };
+    let mut response = crate::http_format::json(
+        StatusCode::OK,
+        json!({"allowed": allowed, "service": service, "email": actor}),
+        headers,
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    response
+}
+
 async fn manage_users(state: &AdminState, request: Request) -> Response {
     let method = request.method().clone();
     let uri = request.uri().clone();
     let headers = request.headers().clone();
     let cookie_value = cookie_named(&headers, CSRF_COOKIE);
     let cookie_value = cookie_value.and_then(|v| v.parse::<String>().ok());
-    let session_cookie = cookie(&headers);
-    let keys = match session_cookie.as_deref() {
-        Some(value) => state.keys_for_cookie(value).await,
-        None => None,
-    };
-    let now = Utc::now();
-    let ticket = keys
-        .as_ref()
-        .and_then(|keys| {
-            session_cookie.as_deref().and_then(|value| {
-                keys.authenticate(value, now)
-                    .or_else(|| keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now))
-            })
-        })
-        .or_else(|| {
-            let value = session_cookie.as_deref()?;
-            let web_keys = state.web_keys.as_ref()?.current();
-            web_keys.authenticate_with_purposes(value, &WEB_AUTH_PURPOSES, now)
-        });
-    let Some(ticket) = ticket.as_ref().filter(|ticket| ticket.is_authenticated()) else {
-        return unauthorized(&headers);
-    };
-    let Some(actor) = admin_actor(ticket) else {
+    let Some(actor) = authenticate_session_actor(state, &headers).await else {
         return unauthorized(&headers);
     };
     match state
@@ -428,7 +489,7 @@ async fn manage_users(state: &AdminState, request: Request) -> Response {
                     &headers,
                 )
             } else {
-                update_user_access(state, request.into_body(), uri.path(), actor, &headers).await
+                update_user_access(state, request.into_body(), uri.path(), &actor, &headers).await
             }
         } else {
             crate::http_format::json(
@@ -631,7 +692,12 @@ SELECT jsonb_build_object(
     'passi',COALESCE(g.passi,true),
     'mailer',COALESCE(g.mailer,false),
     'smarthome',COALESCE(g.smarthome,false),
-    'finance',COALESCE(g.finance,true)),
+    'finance',COALESCE(g.finance,true),
+    'git',COALESCE(g.git,false),
+    'secrets',COALESCE(g.secrets,false),
+    'analytics',COALESCE(g.analytics,false),
+    'rdc',COALESCE(g.rdc,false),
+    'monitor',COALESCE(g.monitor,false)),
   'deviceId',p."DeviceId", 'device',CASE WHEN d."Id" IS NULL THEN NULL ELSE jsonb_build_object('id',d."Id",'platform',d."Platform",'createdAt',d."CreationTime") END,
   'lastSession',CASE WHEN s."Guid" IS NULL THEN NULL ELSE jsonb_build_object('createdAt',s."CreationTime",'expiresAt',s."ExpirationTime",'status',s."Status") END)::text
 FROM page_users p
@@ -644,7 +710,12 @@ LEFT JOIN LATERAL (
     bool_or("IsEnabled") FILTER (WHERE "ServiceId"='passi') AS passi,
     bool_or("IsEnabled") FILTER (WHERE "ServiceId"='mailer') AS mailer,
     bool_or("IsEnabled") FILTER (WHERE "ServiceId"='smarthome') AS smarthome,
-    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='finance') AS finance
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='finance') AS finance,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='git') AS git,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='secrets') AS secrets,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='analytics') AS analytics,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='rdc') AS rdc,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='monitor') AS monitor
   FROM "UserServiceAccess"
   WHERE "UserId"=p."Id"
 ) g ON true
@@ -1317,7 +1388,7 @@ mod tests {
     use super::{
         AccessTarget, Config, Mode, SortDir, UserSortField, UserStatusFilter,
         build_managed_users_sql, csrf_matches, is_same_origin, load_config, managed_users_order_by,
-        parse_access_target, parse_managed_users_limit, validate_config,
+        parse_access_target, parse_managed_users_limit, parse_self_service_target, validate_config,
     };
     use axum::http::{HeaderMap, HeaderValue};
 
@@ -1346,10 +1417,28 @@ mod tests {
 
     #[test]
     fn managed_service_routes_accept_only_known_services_and_positive_ids() {
-        assert!(matches!(
-            parse_access_target("/passiapi/api/Admin/Users/42/services/mailer"),
-            Ok((42, AccessTarget::Service(service))) if service == "mailer"
-        ));
+        for service in [
+            "passi",
+            "mailer",
+            "smarthome",
+            "finance",
+            "git",
+            "secrets",
+            "analytics",
+            "rdc",
+            "monitor",
+        ] {
+            let path = format!("/passiapi/api/Admin/Users/42/services/{service}");
+            assert!(
+                matches!(
+                    parse_access_target(&path),
+                    Ok((42, AccessTarget::Service(ref actual))) if actual == service
+                ),
+                "rejected {path}"
+            );
+            let self_path = format!("/passiapi/api/UserAccess/services/{service}");
+            assert_eq!(parse_self_service_target(&self_path), Ok(service));
+        }
         assert!(matches!(
             parse_access_target("/passiapi/api/Admin/Users/42/status"),
             Ok((42, AccessTarget::Suspended))
@@ -1363,6 +1452,17 @@ mod tests {
             "/passiapi/api/Admin/Users/42/role",
         ] {
             assert!(parse_access_target(path).is_err(), "accepted {path}");
+        }
+        for bad_self in [
+            "/passiapi/api/UserAccess/services/unknown",
+            "/passiapi/api/UserAccess/services/Git",
+            "/passiapi/api/UserAccess/services/git/extra",
+            "/passiapi/api/UserAccess/services/",
+        ] {
+            assert!(
+                parse_self_service_target(bad_self).is_err(),
+                "accepted {bad_self}"
+            );
         }
     }
 
@@ -1540,6 +1640,18 @@ mod tests {
             );
         }
         assert!(outer.contains(r#"bool_or("IsEnabled") FILTER (WHERE "ServiceId"='passi')"#));
+        for service in ["git", "secrets", "analytics", "rdc", "monitor"] {
+            assert!(
+                outer.contains(&format!(
+                    r#"bool_or("IsEnabled") FILTER (WHERE "ServiceId"='{service}') AS {service}"#
+                )),
+                "missing outer projection for {service}"
+            );
+            assert!(
+                outer.contains(&format!("'{service}',COALESCE(g.{service},false)")),
+                "missing jsonb field for {service}"
+            );
+        }
         assert!(outer.ends_with(r#"ORDER BY p."CreationTime" DESC, p."Id" DESC"#));
 
         let search_sql = build_managed_users_sql(

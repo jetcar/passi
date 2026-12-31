@@ -124,7 +124,7 @@ const en = {
   userManagement: {
     title: 'User access', description: 'Manage Passi accounts and access to each service.', search: 'Search', searchPlaceholder: 'Email or account ID',
     account: 'Account', statusLabel: 'Status', device: 'Device', lastSession: 'Last session', registered: 'Registered', deviceRegistered: 'Registered device', noDevice: 'No device',
-    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Smart Home', finance: 'Finance' },
+    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Smart Home', finance: 'Finance', git: 'Git', secrets: 'Secrets', analytics: 'Analytics', rdc: 'RDC', monitor: 'Monitor' },
     status: { active: 'Active', pending_confirmation: 'Pending confirmation', suspended: 'Suspended' },
     allStatuses: 'All',
     sortLabel: 'Sort',
@@ -440,7 +440,7 @@ const ru = {
   userManagement: {
     title: 'Доступ пользователей', description: 'Управление аккаунтами Passi и доступом к сервисам.', search: 'Поиск', searchPlaceholder: 'Эл. почта или ID аккаунта',
     account: 'Аккаунт', statusLabel: 'Статус', device: 'Устройство', lastSession: 'Последняя сессия', registered: 'Регистрация', deviceRegistered: 'Устройство зарегистрировано', noDevice: 'Нет устройства',
-    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Умный дом', finance: 'Finance' },
+    services: { passi: 'Passi', mailer: 'Mailer', smarthome: 'Умный дом', finance: 'Finance', git: 'Git', secrets: 'Secrets', analytics: 'Аналитика', rdc: 'RDC', monitor: 'Мониторинг' },
     status: { active: 'Активен', pending_confirmation: 'Ожидает подтверждения', suspended: 'Заблокирован' },
     allStatuses: 'Все',
     sortLabel: 'Сортировка',

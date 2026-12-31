@@ -190,4 +190,11 @@
     <string name="device_key_android_version_required">Adding accounts and updating certificates requires Android 11 or later.</string>
     <string name="device_key_recovery_required">The pending device key is unavailable and may already be registered. Recover this account through email enrollment. Your pending registration has been preserved.</string>
     <string name="error_account_storage_retry">Account storage failed. Retry to finish enrollment.</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="continue_with_facebook">Continue with Facebook</string>
+    <string name="continue_with_microsoft">Continue with Microsoft</string>
+    <string name="or_continue_with_email">or continue with email</string>
+    <string name="oauth_signup_cancelled">Sign-in was cancelled.</string>
+    <string name="oauth_signup_email_unavailable">This account did not provide a verified email. Use email registration instead.</string>
+    <string name="oauth_signup_failed">Sign-in failed. Try again or use email registration.</string>
 </resources>

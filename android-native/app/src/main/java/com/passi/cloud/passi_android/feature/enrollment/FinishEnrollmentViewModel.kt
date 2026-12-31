@@ -112,7 +112,7 @@ class FinishEnrollmentViewModel(
         }
 
         if (_uiState.value.isSubmitting) return
-        if (pending.confirmationCode.isNullOrBlank()) {
+        if (pending.confirmationCode.isNullOrBlank() && pending.oauthTicket.isNullOrBlank()) {
             _uiState.value = _uiState.value.copy(responseError = UiText.Resource(R.string.error_confirmation_code_missing))
             return
         }

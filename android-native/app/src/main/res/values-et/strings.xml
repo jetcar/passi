@@ -179,4 +179,11 @@
     <string name="device_key_android_version_required">Kontode lisamiseks ja sertifikaatide uuendamiseks on vaja Android 11 või uuemat versiooni.</string>
     <string name="device_key_recovery_required">The pending device key is unavailable and may already be registered. Recover this account through email enrollment. Your pending registration has been preserved.</string>
     <string name="error_account_storage_retry">Account storage failed. Retry to finish enrollment.</string>
+    <string name="continue_with_google">Jätka Google’iga</string>
+    <string name="continue_with_facebook">Jätka Facebookiga</string>
+    <string name="continue_with_microsoft">Jätka Microsoftiga</string>
+    <string name="or_continue_with_email">või jätka e-postiga</string>
+    <string name="oauth_signup_cancelled">Sisselogimine katkestati.</string>
+    <string name="oauth_signup_email_unavailable">See konto ei edastanud kinnitatud e-posti aadressi. Kasutage e-postiga registreerimist.</string>
+    <string name="oauth_signup_failed">Sisselogimine ebaõnnestus. Proovige uuesti või kasutage e-postiga registreerimist.</string>
 </resources>

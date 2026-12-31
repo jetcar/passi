@@ -28,6 +28,7 @@ pub mod http_sessions;
 mod http_signup;
 mod http_signup_confirm;
 mod http_signup_create;
+pub mod http_signup_oauth;
 mod http_start;
 mod http_token;
 mod http_unlink_device;

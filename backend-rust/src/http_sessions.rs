@@ -73,6 +73,7 @@ pub struct SessionHttpState {
     pub(crate) notification_directory: Option<std::path::PathBuf>,
     pub(crate) firebase: Option<Arc<crate::firebase_push::FirebaseNotifier>>,
     pub(crate) signup_email: Option<Arc<crate::signup_email::SmtpSignupSender>>,
+    pub(crate) oauth_signup: Option<Arc<crate::http_signup_oauth::OAuthSignupConfig>>,
     pub(crate) api_base_url: Option<String>,
     pub(crate) transaction_config: Option<tokio_postgres::Config>,
     pub(crate) transaction_pool: Option<Arc<crate::pg_pool::LazyDbPool>>,
@@ -94,6 +95,7 @@ impl SessionHttpState {
             notification_directory: None,
             firebase: None,
             signup_email: None,
+            oauth_signup: None,
             api_base_url: None,
             transaction_config: None,
             transaction_pool: None,
@@ -157,6 +159,15 @@ impl SessionHttpState {
     /// Enables the production SMTP signup delivery path.
     pub fn with_signup_email(mut self, sender: crate::signup_email::SmtpSignupSender) -> Self {
         self.signup_email = Some(Arc::new(sender));
+        self
+    }
+
+    /// Enables OAuth social enrollment providers (Google, Facebook, Microsoft Azure).
+    pub fn with_oauth_signup(
+        mut self,
+        config: crate::http_signup_oauth::OAuthSignupConfig,
+    ) -> Self {
+        self.oauth_signup = Some(Arc::new(config));
         self
     }
 }

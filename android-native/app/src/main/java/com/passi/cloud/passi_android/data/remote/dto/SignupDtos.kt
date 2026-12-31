@@ -45,3 +45,23 @@ data class SignupConfirmationResponseDto(
     @SerialName("AccountGuid")
     val accountGuid: String? = null,
 )
+
+@Serializable
+data class OAuthProvidersResponseDto(
+    @SerialName("providers")
+    val providers: List<String> = emptyList(),
+)
+
+@Serializable
+data class SignupOAuthConfirmRequestDto(
+    @SerialName("Email")
+    val email: String,
+    @SerialName("OAuthTicket")
+    val oauthTicket: String,
+    @SerialName("PublicCert")
+    val publicCert: String,
+    @SerialName("Guid")
+    val guid: String,
+    @SerialName("DeviceId")
+    val deviceId: String,
+)

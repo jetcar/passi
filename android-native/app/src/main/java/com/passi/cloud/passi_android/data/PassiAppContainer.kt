@@ -11,6 +11,7 @@ import com.passi.cloud.passi_android.data.certificate.BackendCertificateRotation
 import com.passi.cloud.passi_android.data.crypto.AndroidKeystoreCertificateGenerator
 import com.passi.cloud.passi_android.data.auth.KeystoreAccountSigner
 import com.passi.cloud.passi_android.ui.DeviceKeyAuthorization
+import com.passi.cloud.passi_android.data.local.OAuthSignupCallbackStore
 import com.passi.cloud.passi_android.data.local.PassiPreferences
 import com.passi.cloud.passi_android.data.local.PendingEnrollmentStore
 import com.passi.cloud.passi_android.data.notifications.BackendNotificationTokenRegistrationService
@@ -41,6 +42,7 @@ interface PassiAppContainer {
     val providersRepository: ProvidersRepository
     val enrollmentService: EnrollmentService
     val pendingEnrollmentStore: PendingEnrollmentStore
+    val oauthSignupCallbackStore: OAuthSignupCallbackStore
     val preferences: PassiPreferences
     val apiClient: PassiApiClient
     val certificateGenerator: CertificateGenerator
@@ -99,6 +101,10 @@ class DefaultPassiAppContainer(
 
     override val pendingEnrollmentStore: PendingEnrollmentStore by lazy {
         PendingEnrollmentStore()
+    }
+
+    override val oauthSignupCallbackStore: OAuthSignupCallbackStore by lazy {
+        OAuthSignupCallbackStore()
     }
 
     override val notificationOpenStore: NotificationOpenStore by lazy {

@@ -1,5 +1,7 @@
 package com.passi.cloud.passi_android.feature.enrollment
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -7,6 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -15,10 +19,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +47,10 @@ import com.passi.cloud.passi_android.localization.asString
 fun AddAccountRoute(
     onBack: () -> Unit,
     onSignupStarted: () -> Unit,
+    onOAuthVerified: () -> Unit,
 ) {
-    val application = LocalContext.current.applicationContext as PassiApplication
+    val context = LocalContext.current
+    val application = context.applicationContext as PassiApplication
     val viewModel: AddAccountViewModel = viewModel(
         factory = AddAccountViewModel.factory(
             providersRepository = application.container.providersRepository,
@@ -53,11 +61,27 @@ fun AddAccountRoute(
         )
     )
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val oauthCallback by application.container.oauthSignupCallbackStore.callback.collectAsStateWithLifecycle()
+
+    LaunchedEffect(oauthCallback, uiState.providers) {
+        if (oauthCallback != null && uiState.providers.isNotEmpty()) {
+            val consumed = application.container.oauthSignupCallbackStore.consume()
+            if (consumed != null) {
+                viewModel.handleOAuthCallback(consumed, onOAuthVerified)
+            }
+        }
+    }
 
     AddAccountScreen(
         uiState = uiState,
         onEmailChanged = viewModel::onEmailChanged,
         onProviderSelected = viewModel::onProviderSelected,
+        onOAuthClick = { oauthProvider ->
+            val url = viewModel.buildOAuthLaunchUrl(oauthProvider)
+            if (!url.isNullOrBlank()) {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
         onSubmit = { viewModel.submit(onSignupStarted) },
         onBack = onBack,
     )
@@ -69,6 +93,7 @@ internal fun AddAccountScreen(
     uiState: AddAccountUiState,
     onEmailChanged: (String) -> Unit,
     onProviderSelected: (String) -> Unit,
+    onOAuthClick: (String) -> Unit = {},
     onSubmit: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -79,7 +104,8 @@ internal fun AddAccountScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFFFAFAFA))
-            .padding(horizontal = 16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.Center,
     ) {
         if (!uiState.deviceKeySupported) {
@@ -133,6 +159,38 @@ internal fun AddAccountScreen(
             textAlign = TextAlign.Center,
             color = Color.Black,
         )
+
+        if (uiState.oauthProviders.isNotEmpty()) {
+            uiState.oauthProviders.forEach { oauthProvider ->
+                val labelRes = when (oauthProvider) {
+                    "google" -> R.string.continue_with_google
+                    "facebook" -> R.string.continue_with_facebook
+                    "azure" -> R.string.continue_with_microsoft
+                    else -> null
+                }
+                if (labelRes != null) {
+                    PillButton(
+                        text = stringResource(labelRes),
+                        enabled = !uiState.isSubmitting,
+                        onClick = { onOAuthClick(oauthProvider) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp),
+                    )
+                }
+            }
+
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+            Text(
+                text = stringResource(R.string.or_continue_with_email),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                textAlign = TextAlign.Center,
+                color = Color.DarkGray,
+            )
+        }
 
         Text(
             text = stringResource(R.string.email),

@@ -151,6 +151,9 @@ fun PassiNavGraph() {
                 },
                 onSignupStarted = {
                     navController.navigate(PassiDestination.ConfirmCode.javaClass.simpleName)
+                },
+                onOAuthVerified = {
+                    navController.navigate(PassiDestination.FinishEnrollment.javaClass.simpleName)
                 }
             )
         }

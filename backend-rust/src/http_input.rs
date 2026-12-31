@@ -149,6 +149,59 @@ impl SignupConfirm {
 }
 
 #[derive(Default)]
+pub(crate) struct SignupOAuthConfirm {
+    pub email: Option<String>,
+    pub oauth_ticket: Option<String>,
+    pub public_cert: Option<String>,
+    pub guid: Option<String>,
+    pub device_id: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for SignupOAuthConfirm {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = SignupOAuthConfirm;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("an OAuth signup confirmation")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut value = SignupOAuthConfirm::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.to_ascii_lowercase().as_str() {
+                        "email" => value.email = map.next_value()?,
+                        "oauthticket" => value.oauth_ticket = map.next_value()?,
+                        "publiccert" => value.public_cert = map.next_value()?,
+                        "guid" => value.guid = map.next_value()?,
+                        "deviceid" => value.device_id = map.next_value()?,
+                        _ => {
+                            map.next_value::<BoundedIgnored>()?;
+                        }
+                    }
+                }
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_map(Object)
+    }
+}
+
+impl SignupOAuthConfirm {
+    pub(crate) fn validate(&self, headers: &HeaderMap) -> Option<Response> {
+        required_strings(
+            &[
+                ("Email", &self.email),
+                ("OAuthTicket", &self.oauth_ticket),
+                ("PublicCert", &self.public_cert),
+                ("Guid", &self.guid),
+                ("DeviceId", &self.device_id),
+            ],
+            headers,
+        )
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct SignupCode {
     pub email: Option<String>,
     pub device_id: Option<String>,

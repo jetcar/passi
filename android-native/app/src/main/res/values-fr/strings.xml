@@ -179,4 +179,11 @@
     <string name="device_key_android_version_required">Android 11 ou une version ultérieure est nécessaire pour ajouter des comptes et mettre à jour les certificats.</string>
     <string name="device_key_recovery_required">The pending device key is unavailable and may already be registered. Recover this account through email enrollment. Your pending registration has been preserved.</string>
     <string name="error_account_storage_retry">Account storage failed. Retry to finish enrollment.</string>
+    <string name="continue_with_google">Continuer avec Google</string>
+    <string name="continue_with_facebook">Continuer avec Facebook</string>
+    <string name="continue_with_microsoft">Continuer avec Microsoft</string>
+    <string name="or_continue_with_email">ou continuer avec l’e-mail</string>
+    <string name="oauth_signup_cancelled">La connexion a été annulée.</string>
+    <string name="oauth_signup_email_unavailable">Ce compte n’a pas fourni d’adresse e-mail vérifiée. Utilisez l’inscription par e-mail.</string>
+    <string name="oauth_signup_failed">Échec de la connexion. Réessayez ou utilisez l’inscription par e-mail.</string>
 </resources>

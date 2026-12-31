@@ -1,6 +1,7 @@
 package com.passi.cloud.passi_android
 
 import com.google.common.truth.Truth.assertThat
+import com.passi.cloud.passi_android.data.local.OAuthSignupCallback
 import com.passi.cloud.passi_android.localization.UiText
 import com.passi.cloud.passi_android.feature.enrollment.AddAccountViewModel
 import com.passi.cloud.passi_android.feature.enrollment.ConfirmCodeViewModel
@@ -182,5 +183,87 @@ class EnrollmentUseCaseTests : CoroutineViewModelTest() {
         assertThat(reconciled).isNotNull()
         assertThat(reconciled!!.deviceId).isEqualTo("device-finished")
         assertThat(reconciled.thumbprint).isEqualTo("thumbprint-123")
+    }
+
+    @Test
+    fun addAccountLoadsOAuthProvidersAndHandlesSuccessCallback() = runViewModelTest {
+        val providersRepository = inMemoryProvidersRepository()
+        val accountsRepository = inMemoryAccountsRepository()
+        val enrollmentStore = pendingEnrollmentStore()
+        val enrollmentService = FakeEnrollmentService().apply {
+            oauthProvidersResult = Result.success(listOf("google", "facebook", "azure"))
+        }
+        var verified = false
+
+        val viewModel = AddAccountViewModel(
+            providersRepository = providersRepository,
+            accountsRepository = accountsRepository,
+            enrollmentService = enrollmentService,
+            pendingEnrollmentStore = enrollmentStore,
+            deviceIdProvider = { "device-oauth" },
+        )
+
+        advanceUntilIdle()
+        assertThat(viewModel.uiState.value.oauthProviders).containsExactly("google", "facebook", "azure").inOrder()
+        assertThat(viewModel.buildOAuthLaunchUrl("google")).contains("provider=google")
+
+        viewModel.handleOAuthCallback(
+            OAuthSignupCallback.Success(
+                email = "oauth.user@example.com",
+                ticket = "ticket-xyz",
+                provider = "google",
+            )
+        ) { verified = true }
+        advanceUntilIdle()
+
+        assertThat(verified).isTrue()
+        assertThat(enrollmentStore.read()?.oauthTicket).isEqualTo("ticket-xyz")
+        assertThat(enrollmentStore.read()?.confirmationCode).isNull()
+        val savedAccount = accountsRepository.getAccounts().first { it.email == "oauth.user@example.com" }
+        assertThat(savedAccount.isConfirmed).isTrue()
+    }
+
+    @Test
+    fun addAccountHandlesOAuthErrorCallback() = runViewModelTest {
+        val viewModel = AddAccountViewModel(
+            providersRepository = inMemoryProvidersRepository(),
+            accountsRepository = inMemoryAccountsRepository(),
+            enrollmentService = FakeEnrollmentService(),
+            pendingEnrollmentStore = pendingEnrollmentStore(),
+            deviceIdProvider = { "device-oauth" },
+        )
+
+        advanceUntilIdle()
+        viewModel.handleOAuthCallback(OAuthSignupCallback.Error("cancelled")) {}
+        assertThat(viewModel.uiState.value.responseError).isEqualTo(UiText.Resource(R.string.oauth_signup_cancelled))
+
+        viewModel.handleOAuthCallback(OAuthSignupCallback.Error("email_unavailable")) {}
+        assertThat(viewModel.uiState.value.responseError).isEqualTo(UiText.Resource(R.string.oauth_signup_email_unavailable))
+    }
+
+    @Test
+    fun finishEnrollmentAcceptsOAuthTicketWithoutConfirmationCode() = runViewModelTest {
+        val enrollmentStore = pendingEnrollmentStore().apply {
+            save(samplePendingEnrollment(confirmationCode = null, oauthTicket = "oauth-ticket-1"))
+        }
+        val accountsRepository = inMemoryAccountsRepository()
+        val enrollmentService = FakeEnrollmentService()
+        val viewModel = FinishEnrollmentViewModel(
+            pendingEnrollmentStore = enrollmentStore,
+            accountsRepository = accountsRepository,
+            providersRepository = inMemoryProvidersRepository(),
+            enrollmentService = enrollmentService,
+            certificateGenerator = FakeCertificateGenerator(),
+            deviceIdProvider = { "device-oauth" },
+        )
+        var completed = false
+
+        viewModel.onKeyProtectionSelected(DeviceKeyProtection.BIOMETRIC)
+        viewModel.submit { completed = true }
+        advanceUntilIdle()
+
+        assertThat(completed).isTrue()
+        assertThat(enrollmentService.lastFinalizeOAuthTicket).isEqualTo("oauth-ticket-1")
+        assertThat(enrollmentStore.read()).isNull()
     }
 }

@@ -13,6 +13,7 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.appcompat.app.AppCompatActivity
+import com.passi.cloud.passi_android.data.local.OAuthSignupCallback
 import com.passi.cloud.passi_android.ui.PassiApp
 import com.passi.cloud.passi_android.notifications.OverlayPermissionPrompt
 import com.passi.cloud.passi_android.notifications.PassiNotifications
@@ -58,6 +59,30 @@ class MainActivity : AppCompatActivity() {
         // Notification taps use Android's normal unlock flow before the challenge is visible.
         if (fromLoginNotification) {
             (application as PassiApplication).container.notificationOpenStore.requestOpen()
+        }
+        val uri = intent?.data
+        if (intent?.action == Intent.ACTION_VIEW &&
+            uri?.scheme == "passi" &&
+            uri.host == "oauth-signup"
+        ) {
+            val store = (application as PassiApplication).container.oauthSignupCallbackStore
+            val error = uri.getQueryParameter("error")
+            val ticket = uri.getQueryParameter("ticket")
+            val email = uri.getQueryParameter("email")
+            val provider = uri.getQueryParameter("provider").orEmpty()
+            if (!error.isNullOrBlank()) {
+                store.deliver(OAuthSignupCallback.Error(error))
+            } else if (!ticket.isNullOrBlank() && !email.isNullOrBlank()) {
+                store.deliver(
+                    OAuthSignupCallback.Success(
+                        email = email,
+                        ticket = ticket,
+                        provider = provider,
+                    )
+                )
+            } else {
+                store.deliver(OAuthSignupCallback.Error("provider_error"))
+            }
         }
     }
 

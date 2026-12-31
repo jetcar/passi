@@ -55,11 +55,13 @@ fun samplePendingEnrollment(
     providerId: UUID = UUID.fromString("7a22cc55-4d18-4e02-bfa5-f6ce4913fbfb"),
     email: String = "admin@passi.cloud",
     confirmationCode: String? = null,
+    oauthTicket: String? = null,
 ): PendingEnrollment = PendingEnrollment(
     accountId = accountId.toString(),
     email = email,
     providerId = providerId.toString(),
     confirmationCode = confirmationCode,
+    oauthTicket = oauthTicket,
 )
 
 fun sampleSession(
@@ -91,6 +93,7 @@ fun sampleGeneratedCertificate(): GeneratedCertificate = GeneratedCertificate(
 class FakeEnrollmentService : EnrollmentService {
     var beginSignupResult: Result<PendingEnrollment> = Result.success(samplePendingEnrollment())
     var confirmSignupCodeResult: Result<Unit> = Result.success(Unit)
+    var oauthProvidersResult: Result<List<String>> = Result.success(emptyList())
     var finalizeSignupResult: Result<UUID> =
         Result.success(UUID.fromString(samplePendingEnrollment().accountId))
 
@@ -98,6 +101,7 @@ class FakeEnrollmentService : EnrollmentService {
     var lastBeginSignupProvider: Provider? = null
     var lastBeginSignupDeviceId: String? = null
     var lastConfirmCode: String? = null
+    var lastFinalizeOAuthTicket: String? = null
 
     override suspend fun beginSignup(email: String, provider: Provider, deviceId: String): Result<PendingEnrollment> {
         lastBeginSignupEmail = email
@@ -116,12 +120,20 @@ class FakeEnrollmentService : EnrollmentService {
         return confirmSignupCodeResult
     }
 
+    override suspend fun getOAuthProviders(provider: Provider): Result<List<String>> = oauthProvidersResult
+
+    override fun buildOAuthStartUrl(provider: Provider, oauthProvider: String, deviceId: String): String =
+        "${provider.baseUrl.trimEnd('/')}/api/SignUp/oauth/start?provider=$oauthProvider&device_id=$deviceId&redirect_scheme=passi"
+
     override suspend fun finalizeSignup(
         pendingEnrollment: PendingEnrollment,
         provider: Provider,
         deviceId: String,
         generatedCertificate: GeneratedCertificate,
-    ): Result<UUID> = finalizeSignupResult
+    ): Result<UUID> {
+        lastFinalizeOAuthTicket = pendingEnrollment.oauthTicket
+        return finalizeSignupResult
+    }
 }
 
 class FakeCertificateGenerator : CertificateGenerator {

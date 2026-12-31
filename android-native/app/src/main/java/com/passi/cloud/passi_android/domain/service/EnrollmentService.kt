@@ -9,12 +9,17 @@ data class PendingEnrollment(
     val email: String,
     val providerId: String,
     val confirmationCode: String? = null,
+    val oauthTicket: String? = null,
 )
 
 interface EnrollmentService {
     suspend fun beginSignup(email: String, provider: Provider, deviceId: String): Result<PendingEnrollment>
 
     suspend fun confirmSignupCode(accountId: String, email: String, code: String, provider: Provider): Result<Unit>
+
+    suspend fun getOAuthProviders(provider: Provider): Result<List<String>> = Result.success(emptyList())
+
+    fun buildOAuthStartUrl(provider: Provider, oauthProvider: String, deviceId: String): String = ""
 
     /**
      * Finalizes enrollment and returns the canonical account GUID the server persisted. For an

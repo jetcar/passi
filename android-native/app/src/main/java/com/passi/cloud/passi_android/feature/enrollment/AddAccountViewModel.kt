@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.passi.cloud.passi_android.data.local.OAuthSignupCallback
 import com.passi.cloud.passi_android.data.local.PendingEnrollmentStore
 import com.passi.cloud.passi_android.domain.model.Account
 import com.passi.cloud.passi_android.domain.model.Provider
@@ -13,6 +14,7 @@ import com.passi.cloud.passi_android.domain.enrollment.supportsDeviceKeys
 import com.passi.cloud.passi_android.domain.repository.AccountsRepository
 import com.passi.cloud.passi_android.domain.repository.ProvidersRepository
 import com.passi.cloud.passi_android.domain.service.EnrollmentService
+import com.passi.cloud.passi_android.domain.service.PendingEnrollment
 import com.passi.cloud.passi_android.R
 import com.passi.cloud.passi_android.localization.UiText
 import com.passi.cloud.passi_android.localization.toUiText
@@ -27,6 +29,7 @@ import java.util.UUID
 data class AddAccountUiState(
     val providers: List<Provider> = emptyList(),
     val selectedProviderId: String? = null,
+    val oauthProviders: List<String> = emptyList(),
     val email: String = "",
     val emailError: UiText? = null,
     val responseError: UiText? = null,
@@ -48,10 +51,14 @@ class AddAccountViewModel(
     init {
         viewModelScope.launch {
             val providers = providersRepository.getProviders()
+            val selected = providers.firstOrNull { it.isDefault } ?: providers.firstOrNull()
             _uiState.value = _uiState.value.copy(
                 providers = providers,
-                selectedProviderId = providers.firstOrNull { it.isDefault }?.id?.toString() ?: providers.firstOrNull()?.id?.toString(),
+                selectedProviderId = selected?.id?.toString(),
             )
+            if (selected != null) {
+                loadOAuthProviders(selected)
+            }
         }
     }
 
@@ -60,7 +67,87 @@ class AddAccountViewModel(
     }
 
     fun onProviderSelected(providerId: String) {
-        _uiState.value = _uiState.value.copy(selectedProviderId = providerId)
+        _uiState.value = _uiState.value.copy(selectedProviderId = providerId, oauthProviders = emptyList())
+        val selected = _uiState.value.providers.firstOrNull { it.id.toString() == providerId }
+        if (selected != null) {
+            viewModelScope.launch {
+                loadOAuthProviders(selected)
+            }
+        }
+    }
+
+    private suspend fun loadOAuthProviders(provider: Provider) {
+        val loaded = enrollmentService.getOAuthProviders(provider).getOrDefault(emptyList())
+        if (_uiState.value.selectedProviderId == provider.id.toString()) {
+            _uiState.value = _uiState.value.copy(oauthProviders = loaded)
+        }
+    }
+
+    fun buildOAuthLaunchUrl(oauthProvider: String): String? {
+        if (!deviceKeySupported) {
+            _uiState.value = _uiState.value.copy(responseError = UiText.Resource(R.string.device_key_android_version_required))
+            return null
+        }
+        val provider = _uiState.value.providers.firstOrNull { it.id.toString() == _uiState.value.selectedProviderId }
+        if (provider == null) {
+            _uiState.value = _uiState.value.copy(responseError = UiText.Resource(R.string.error_select_provider))
+            return null
+        }
+        _uiState.value = _uiState.value.copy(responseError = null, emailError = null)
+        return enrollmentService.buildOAuthStartUrl(provider, oauthProvider, deviceIdProvider())
+    }
+
+    fun handleOAuthCallback(callback: OAuthSignupCallback, onVerified: () -> Unit) {
+        when (callback) {
+            is OAuthSignupCallback.Error -> {
+                val resId = when (callback.code) {
+                    "cancelled" -> R.string.oauth_signup_cancelled
+                    "email_unavailable" -> R.string.oauth_signup_email_unavailable
+                    else -> R.string.oauth_signup_failed
+                }
+                _uiState.value = _uiState.value.copy(
+                    isSubmitting = false,
+                    responseError = UiText.Resource(resId),
+                )
+            }
+            is OAuthSignupCallback.Success -> {
+                val provider = _uiState.value.providers.firstOrNull {
+                    it.id.toString() == _uiState.value.selectedProviderId
+                } ?: _uiState.value.providers.firstOrNull { it.isDefault } ?: _uiState.value.providers.firstOrNull()
+                if (provider == null) {
+                    _uiState.value = _uiState.value.copy(
+                        isSubmitting = false,
+                        responseError = UiText.Resource(R.string.error_select_provider),
+                    )
+                    return
+                }
+                val normalizedEmail = callback.email.trim()
+                val deviceId = deviceIdProvider()
+                val accountId = UUID.randomUUID()
+                viewModelScope.launch {
+                    val account = Account(
+                        id = accountId,
+                        providerId = provider.id,
+                        email = normalizedEmail,
+                        deviceId = deviceId,
+                        isConfirmed = true,
+                        validFrom = Instant.now(),
+                        validTo = Instant.now().plus(365, ChronoUnit.DAYS),
+                    )
+                    accountsRepository.savePendingAccount(account)
+                    pendingEnrollmentStore.save(
+                        PendingEnrollment(
+                            accountId = accountId.toString(),
+                            email = normalizedEmail,
+                            providerId = provider.id.toString(),
+                            oauthTicket = callback.ticket,
+                        )
+                    )
+                    _uiState.value = _uiState.value.copy(isSubmitting = false, responseError = null)
+                    onVerified()
+                }
+            }
+        }
     }
 
     fun submit(onSuccess: () -> Unit) {

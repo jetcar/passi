@@ -118,6 +118,30 @@ async fn public_endpoint(
         .is_some_and(|s| s.transaction_config.is_some())
         && !encoded_slash
         && route_rel.eq_ignore_ascii_case("api/signup/confirm");
+    let is_signup_confirm_oauth = state
+        .as_ref()
+        .is_some_and(|s| s.transaction_config.is_some())
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/signup/confirm-oauth");
+    let is_signup_oauth_providers = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/signup/oauth/providers");
+    let is_signup_oauth_start = state.is_some()
+        && !encoded_slash
+        && route_rel.eq_ignore_ascii_case("api/signup/oauth/start");
+    let oauth_callback_provider = if state.is_some() && !encoded_slash {
+        if route_rel.eq_ignore_ascii_case("api/signup/oauth/callback/google") {
+            Some(crate::http_signup_oauth::OAuthProvider::Google)
+        } else if route_rel.eq_ignore_ascii_case("api/signup/oauth/callback/facebook") {
+            Some(crate::http_signup_oauth::OAuthProvider::Facebook)
+        } else if route_rel.eq_ignore_ascii_case("api/signup/oauth/callback/azure") {
+            Some(crate::http_signup_oauth::OAuthProvider::Azure)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let is_signup_create = state.as_ref().is_some_and(|s| {
         s.transaction_config.is_some()
             && (s.notification_directory.is_some()
@@ -145,6 +169,7 @@ async fn public_endpoint(
         || is_delete_confirmation
         || is_signup_create
         || is_signup_confirm
+        || is_signup_confirm_oauth
         || is_signup_code
         || is_signup_check
         || is_sync
@@ -163,6 +188,8 @@ async fn public_endpoint(
     } else {
         Method::GET
     };
+    let is_oauth_get =
+        is_signup_oauth_providers || is_signup_oauth_start || oauth_callback_provider.is_some();
     let mut response = if !is_status
         && !is_time
         && !is_check
@@ -171,6 +198,7 @@ async fn public_endpoint(
         && !is_post
         && !is_public_certificate
         && !is_account_delete
+        && !is_oauth_get
     {
         StatusCode::NOT_FOUND.into_response()
     } else if request.method() != expected_method {
@@ -206,6 +234,31 @@ async fn public_endpoint(
     } else if is_signup_confirm {
         let (parts, body) = request.into_parts();
         crate::http_signup_confirm::endpoint(state.as_ref().unwrap(), body, &parts.headers).await
+    } else if is_signup_confirm_oauth {
+        let (parts, body) = request.into_parts();
+        crate::http_signup_oauth::confirm_oauth_endpoint(
+            state.as_ref().unwrap(),
+            body,
+            &parts.headers,
+        )
+        .await
+    } else if is_signup_oauth_providers {
+        crate::http_signup_oauth::providers_endpoint(state.as_ref().unwrap(), request.headers())
+            .await
+    } else if is_signup_oauth_start {
+        crate::http_signup_oauth::start_endpoint(
+            state.as_ref().unwrap(),
+            request.uri().query(),
+            request.headers(),
+        )
+        .await
+    } else if let Some(provider) = oauth_callback_provider {
+        crate::http_signup_oauth::callback_endpoint(
+            state.as_ref().unwrap(),
+            provider,
+            request.uri().query(),
+        )
+        .await
     } else if is_signup_code {
         let (parts, body) = request.into_parts();
         crate::http_signup::code_endpoint(state.as_ref().unwrap(), body, &parts.headers).await

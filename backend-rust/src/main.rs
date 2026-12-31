@@ -53,6 +53,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let firebase = passi_backend::firebase_push::FirebaseNotifier::from_environment(production)?;
     let signup_email = passi_backend::signup_email::SmtpSignupSender::from_environment(production)?;
+    let oauth_signup =
+        passi_backend::http_signup_oauth::OAuthSignupConfig::from_environment(production)?;
     let api_base_url = match environment_value("PASSI_API_BASE_URL") {
         Some(value) => Some(passi_backend::firebase_push::validate_api_base(
             &value, production,
@@ -111,6 +113,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             if let Some(signup_email) = signup_email {
                 state = state.with_signup_email(signup_email);
+            }
+            if let Some(oauth_signup) = oauth_signup {
+                state = state.with_oauth_signup(oauth_signup);
             }
             http::app_with_sessions(state)
         }

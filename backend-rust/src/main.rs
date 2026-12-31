@@ -11,6 +11,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| "127.0.0.1:5088".into())
         .parse()?;
     let production = parse_production_mode(environment_value("PASSI_PRODUCTION").as_deref())?;
+    let auto_migrate = parse_auto_migrate(environment_value("PASSI_AUTO_MIGRATE").as_deref())?;
     if production
         && std::env::vars_os().any(|(name, _)| {
             name.to_string_lossy()
@@ -70,6 +71,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let application = match (postgres_url, redis_url) {
         (None, None) => http::app(),
         (Some(postgres_url), Some(redis_url)) => {
+            if auto_migrate {
+                let applied = passi_backend::migrations::run_for_url(&postgres_url)
+                    .await
+                    .map_err(|err| format!("PostgreSQL migrations failed: {err}"))?;
+                passi_backend::observability::event(
+                    "db_migrations_ready",
+                    serde_json::json!({"applied": applied}),
+                );
+            }
             let seconds: u64 = environment_value("PASSI_SESSION_TIMEOUT_SECONDS")
                 .unwrap_or_else(|| "120".into())
                 .parse()
@@ -322,9 +332,22 @@ fn parse_production_mode(value: Option<&str>) -> Result<bool, &'static str> {
     }
 }
 
+fn parse_auto_migrate(value: Option<&str>) -> Result<bool, &'static str> {
+    match value {
+        None => Ok(true),
+        Some(value) if value.eq_ignore_ascii_case("1") || value.eq_ignore_ascii_case("true") => {
+            Ok(true)
+        }
+        Some(value) if value.eq_ignore_ascii_case("0") || value.eq_ignore_ascii_case("false") => {
+            Ok(false)
+        }
+        Some(_) => Err("Invalid PASSI_AUTO_MIGRATE"),
+    }
+}
+
 #[cfg(test)]
 mod production_mode_tests {
-    use super::parse_production_mode;
+    use super::{parse_auto_migrate, parse_production_mode};
 
     #[test]
     fn production_mode_is_explicit() {
@@ -334,5 +357,15 @@ mod production_mode_tests {
         assert_eq!(parse_production_mode(Some("1")), Ok(true));
         assert_eq!(parse_production_mode(Some("TRUE")), Ok(true));
         assert!(parse_production_mode(Some("yes")).is_err());
+    }
+
+    #[test]
+    fn auto_migrate_defaults_on_and_rejects_invalid() {
+        assert_eq!(parse_auto_migrate(None), Ok(true));
+        assert_eq!(parse_auto_migrate(Some("1")), Ok(true));
+        assert_eq!(parse_auto_migrate(Some("TRUE")), Ok(true));
+        assert_eq!(parse_auto_migrate(Some("0")), Ok(false));
+        assert_eq!(parse_auto_migrate(Some("false")), Ok(false));
+        assert!(parse_auto_migrate(Some("maybe")).is_err());
     }
 }

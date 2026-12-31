@@ -33,6 +33,7 @@ mod http_start;
 mod http_token;
 mod http_unlink_device;
 mod mcp_production;
+pub mod migrations;
 mod news_context;
 mod news_markdown;
 mod oidc_authorize;

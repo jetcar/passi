@@ -19,6 +19,7 @@ RUN apk add --no-cache musl-dev cargo-auditable
 WORKDIR /src
 COPY backend-rust/Cargo.toml backend-rust/Cargo.lock ./
 COPY backend-rust/vendor ./vendor
+COPY backend-rust/migrations ./migrations
 COPY backend-rust/src ./src
 RUN cargo auditable build --release --locked
 

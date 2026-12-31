@@ -477,14 +477,13 @@ impl UserStatusFilter {
             Some(_) => Err(()),
         }
     }
+}
 
-    fn as_sql_param(self) -> Option<&'static str> {
-        match self {
-            Self::All => None,
-            Self::Active => Some("active"),
-            Self::PendingConfirmation => Some("pending_confirmation"),
-            Self::Suspended => Some("suspended"),
-        }
+fn parse_managed_users_limit(raw: Option<&str>) -> Result<i64, ()> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("100") => Ok(100),
+        Some("0") => Ok(0),
+        Some(_) => Err(()),
     }
 }
 
@@ -541,6 +540,118 @@ fn managed_users_order_by(field: UserSortField, dir: SortDir) -> &'static str {
     }
 }
 
+fn managed_users_outer_order_by(field: UserSortField, dir: SortDir) -> &'static str {
+    match (field, dir) {
+        (UserSortField::Created, SortDir::Asc) => r#"p."CreationTime" ASC, p."Id" ASC"#,
+        (UserSortField::Created, SortDir::Desc) => r#"p."CreationTime" DESC, p."Id" DESC"#,
+        (UserSortField::Email, SortDir::Asc) => r#"lower(p."EmailHash") ASC, p."Id" ASC"#,
+        (UserSortField::Email, SortDir::Desc) => r#"lower(p."EmailHash") DESC, p."Id" DESC"#,
+        (UserSortField::LastSession, SortDir::Asc) => {
+            r#"s."CreationTime" ASC NULLS LAST, p."Id" ASC"#
+        }
+        (UserSortField::LastSession, SortDir::Desc) => {
+            r#"s."CreationTime" DESC NULLS LAST, p."Id" DESC"#
+        }
+    }
+}
+
+fn build_managed_users_sql(
+    has_search: bool,
+    status_filter: UserStatusFilter,
+    sort_field: UserSortField,
+    sort_dir: SortDir,
+) -> String {
+    let mut inner_joins = Vec::new();
+    let mut where_clauses = Vec::new();
+
+    match status_filter {
+        UserStatusFilter::All => {}
+        UserStatusFilter::Suspended => {
+            inner_joins.push(
+                r#"JOIN "UserAccountAccess" a ON a."UserId"=u."Id" AND a."IsSuspended" IS TRUE"#,
+            );
+        }
+        UserStatusFilter::PendingConfirmation => {
+            inner_joins.push(r#"LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id""#);
+            inner_joins.push(
+                r#"JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Id" DESC LIMIT 1) i ON i."IsConfirmed" IS FALSE"#,
+            );
+            where_clauses.push(r#"COALESCE(a."IsSuspended",false) IS FALSE"#);
+            where_clauses.push(
+                r#"EXISTS (SELECT 1 FROM "Invitations" iu WHERE iu."UserId"=u."Id" AND iu."IsConfirmed" IS FALSE)"#,
+            );
+        }
+        UserStatusFilter::Active => {
+            inner_joins.push(r#"LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id""#);
+            inner_joins.push(
+                r#"LEFT JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Id" DESC LIMIT 1) i ON true"#,
+            );
+            where_clauses.push(r#"COALESCE(a."IsSuspended",false) IS FALSE"#);
+            where_clauses.push(r#"i."IsConfirmed" IS NOT FALSE"#);
+        }
+    }
+
+    if sort_field == UserSortField::LastSession {
+        inner_joins.push(
+            r#"LEFT JOIN LATERAL (SELECT "CreationTime" FROM "Sessions" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Guid" DESC LIMIT 1) s ON true"#,
+        );
+    }
+
+    if has_search {
+        where_clauses
+            .push(r#"(lower(u."EmailHash") LIKE lower($2::text) OR u."Id"::text LIKE $2::text)"#);
+    }
+
+    let inner_joins_sql = if inner_joins.is_empty() {
+        String::new()
+    } else {
+        format!("\n  {}", inner_joins.join("\n  "))
+    };
+    let where_sql = if where_clauses.is_empty() {
+        String::new()
+    } else {
+        format!("\n  WHERE {}", where_clauses.join(" AND "))
+    };
+    let inner_order_by = managed_users_order_by(sort_field, sort_dir);
+    let outer_order_by = managed_users_outer_order_by(sort_field, sort_dir);
+
+    format!(
+        r#"WITH page_users AS MATERIALIZED (
+  SELECT u."Id", u."EmailHash", u."CreationTime", u."DeviceId"
+  FROM "Users" u{inner_joins_sql}{where_sql}
+  ORDER BY {inner_order_by}
+  LIMIT 100 OFFSET $1
+)
+SELECT jsonb_build_object(
+  'id',p."Id", 'email',p."EmailHash", 'createdAt',p."CreationTime",
+  'pendingConfirmation',i."IsConfirmed" IS FALSE,
+  'status',CASE WHEN COALESCE(a."IsSuspended",false) THEN 'suspended'
+    WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END,
+  'services',jsonb_build_object(
+    'passi',COALESCE(g.passi,true),
+    'mailer',COALESCE(g.mailer,false),
+    'smarthome',COALESCE(g.smarthome,false),
+    'finance',COALESCE(g.finance,true)),
+  'deviceId',p."DeviceId", 'device',CASE WHEN d."Id" IS NULL THEN NULL ELSE jsonb_build_object('id',d."Id",'platform',d."Platform",'createdAt',d."CreationTime") END,
+  'lastSession',CASE WHEN s."Guid" IS NULL THEN NULL ELSE jsonb_build_object('createdAt',s."CreationTime",'expiresAt',s."ExpirationTime",'status',s."Status") END)::text
+FROM page_users p
+LEFT JOIN "UserAccountAccess" a ON a."UserId"=p."Id"
+LEFT JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=p."Id" ORDER BY "CreationTime" DESC,"Id" DESC LIMIT 1) i ON true
+LEFT JOIN "Devices" d ON d."Id"=p."DeviceId"
+LEFT JOIN LATERAL (SELECT "Guid","CreationTime","ExpirationTime","Status" FROM "Sessions" WHERE "UserId"=p."Id" ORDER BY "CreationTime" DESC,"Guid" DESC LIMIT 1) s ON true
+LEFT JOIN LATERAL (
+  SELECT
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='passi') AS passi,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='mailer') AS mailer,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='smarthome') AS smarthome,
+    bool_or("IsEnabled") FILTER (WHERE "ServiceId"='finance') AS finance
+  FROM "UserServiceAccess"
+  WHERE "UserId"=p."Id"
+) g ON true
+ORDER BY {outer_order_by}"#
+    )
+}
+
 async fn list_managed_users(
     state: &AdminState,
     headers: &HeaderMap,
@@ -559,6 +670,13 @@ async fn list_managed_users(
                 headers,
             );
         }
+    };
+    let Ok(limit) = parse_managed_users_limit(params.get("limit").map(String::as_str)) else {
+        return crate::http_format::json(
+            StatusCode::BAD_REQUEST,
+            json!({"error":"invalid_limit"}),
+            headers,
+        );
     };
     let search = params
         .get("search")
@@ -593,16 +711,21 @@ async fn list_managed_users(
             headers,
         );
     };
+    if limit == 0 {
+        return crate::http_format::json(
+            StatusCode::OK,
+            json!({"items":[],"page":page,"pageSize":0}),
+            headers,
+        );
+    }
     let search = search.map(|s| format!("%{s}%"));
-    let status_param = status_filter.as_sql_param();
     let offset = page * 100;
-    let order_by = managed_users_order_by(sort_field, sort_dir);
-    let sql = format!("{MANAGED_USERS_QUERY_BASE}\nORDER BY {order_by} LIMIT 100 OFFSET $3");
-    let rows = match state
-        .database
-        .query(&sql, &[&search, &status_param, &offset])
-        .await
-    {
+    let sql = build_managed_users_sql(search.is_some(), status_filter, sort_field, sort_dir);
+    let rows = match search {
+        Some(ref pattern) => state.database.query(&sql, &[&offset, pattern]).await,
+        None => state.database.query(&sql, &[&offset]).await,
+    };
+    let rows = match rows {
         Ok(rows) => rows,
         Err(_) => return failure("Admin database operation failed"),
     };
@@ -619,28 +742,6 @@ async fn list_managed_users(
         headers,
     )
 }
-
-const MANAGED_USERS_QUERY_BASE: &str = r#"
-SELECT jsonb_build_object(
-  'id',u."Id", 'email',u."EmailHash", 'createdAt',u."CreationTime",
-  'pendingConfirmation',i."IsConfirmed" IS FALSE,
-  'status',CASE WHEN COALESCE(a."IsSuspended",false) THEN 'suspended'
-    WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END,
-  'services',jsonb_build_object(
-    'passi',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='passi'),true),
-    'mailer',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='mailer'),false),
-    'smarthome',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='smarthome'),false),
-    'finance',COALESCE((SELECT g."IsEnabled" FROM "UserServiceAccess" g WHERE g."UserId"=u."Id" AND g."ServiceId"='finance'),true)),
-  'deviceId',u."DeviceId", 'device',CASE WHEN d."Id" IS NULL THEN NULL ELSE jsonb_build_object('id',d."Id",'platform',d."Platform",'createdAt',d."CreationTime") END,
-  'lastSession',CASE WHEN s."Guid" IS NULL THEN NULL ELSE jsonb_build_object('createdAt',s."CreationTime",'expiresAt',s."ExpirationTime",'status',s."Status") END)::text
-FROM "Users" u
-LEFT JOIN "UserAccountAccess" a ON a."UserId"=u."Id"
-LEFT JOIN LATERAL (SELECT "IsConfirmed" FROM "Invitations" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Id" DESC LIMIT 1) i ON true
-LEFT JOIN "Devices" d ON d."Id"=u."DeviceId"
-LEFT JOIN LATERAL (SELECT "Guid","CreationTime","ExpirationTime","Status" FROM "Sessions" WHERE "UserId"=u."Id" ORDER BY "CreationTime" DESC,"Guid" DESC LIMIT 1) s ON true
-WHERE ($1::text IS NULL OR lower(u."EmailHash") LIKE lower($1) OR u."Id"::text LIKE $1)
-  AND ($2::text IS NULL OR (CASE WHEN COALESCE(a."IsSuspended",false) THEN 'suspended' WHEN i."IsConfirmed" IS FALSE THEN 'pending_confirmation' ELSE 'active' END) = $2)
-"#;
 
 async fn update_user_access(
     state: &AdminState,
@@ -1214,8 +1315,9 @@ LEFT JOIN "Devices" d ON d."Id"=u."DeviceId" ORDER BY u."CreationTime" DESC
 #[cfg(test)]
 mod tests {
     use super::{
-        AccessTarget, Config, Mode, SortDir, UserSortField, UserStatusFilter, csrf_matches,
-        is_same_origin, load_config, managed_users_order_by, parse_access_target, validate_config,
+        AccessTarget, Config, Mode, SortDir, UserSortField, UserStatusFilter,
+        build_managed_users_sql, csrf_matches, is_same_origin, load_config, managed_users_order_by,
+        parse_access_target, parse_managed_users_limit, validate_config,
     };
     use axum::http::{HeaderMap, HeaderValue};
 
@@ -1393,6 +1495,117 @@ mod tests {
         assert!(
             managed_users_order_by(UserSortField::LastSession, SortDir::Desc)
                 .contains("NULLS LAST")
+        );
+    }
+
+    #[test]
+    fn managed_users_limit_accepts_only_zero_or_hundred() {
+        assert_eq!(parse_managed_users_limit(None), Ok(100));
+        assert_eq!(parse_managed_users_limit(Some("")), Ok(100));
+        assert_eq!(parse_managed_users_limit(Some("100")), Ok(100));
+        assert_eq!(parse_managed_users_limit(Some("0")), Ok(0));
+        for bad in ["-1", "1", "50", "101", "abc"] {
+            assert!(
+                parse_managed_users_limit(Some(bad)).is_err(),
+                "accepted {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn managed_users_sql_paginates_before_enrichment() {
+        let default_sql = build_managed_users_sql(
+            false,
+            UserStatusFilter::All,
+            UserSortField::Created,
+            SortDir::Desc,
+        );
+        let (cte, outer) = default_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .expect("CTE followed by outer SELECT");
+        assert!(cte.starts_with("WITH page_users AS MATERIALIZED ("));
+        assert!(cte.contains("LIMIT 100 OFFSET $1"));
+        assert!(!cte.contains("$2"));
+        assert!(!cte.contains("IS NULL OR"));
+        for deferred in [
+            "\"Sessions\"",
+            "\"Invitations\"",
+            "\"Devices\"",
+            "\"UserAccountAccess\"",
+            "\"UserServiceAccess\"",
+        ] {
+            assert!(
+                !cte.contains(deferred),
+                "default CTE must not join {deferred}"
+            );
+        }
+        assert!(outer.contains(r#"bool_or("IsEnabled") FILTER (WHERE "ServiceId"='passi')"#));
+        assert!(outer.ends_with(r#"ORDER BY p."CreationTime" DESC, p."Id" DESC"#));
+
+        let search_sql = build_managed_users_sql(
+            true,
+            UserStatusFilter::All,
+            UserSortField::Email,
+            SortDir::Asc,
+        );
+        let (search_cte, _) = search_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .unwrap();
+        assert!(search_cte.contains("lower($2::text)"));
+        assert!(search_cte.contains(r#"u."Id"::text LIKE $2::text"#));
+
+        let suspended_sql = build_managed_users_sql(
+            false,
+            UserStatusFilter::Suspended,
+            UserSortField::Created,
+            SortDir::Desc,
+        );
+        let (suspended_cte, _) = suspended_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .unwrap();
+        assert!(suspended_cte.contains(r#"a."IsSuspended" IS TRUE"#));
+        assert!(!suspended_cte.contains("\"Invitations\""));
+
+        let pending_sql = build_managed_users_sql(
+            false,
+            UserStatusFilter::PendingConfirmation,
+            UserSortField::Created,
+            SortDir::Desc,
+        );
+        let (pending_cte, _) = pending_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .unwrap();
+        assert!(pending_cte.contains(r#"EXISTS (SELECT 1 FROM "Invitations" iu"#));
+        assert!(pending_cte.contains(r#"i."IsConfirmed" IS FALSE"#));
+        assert!(pending_cte.contains(r#"COALESCE(a."IsSuspended",false) IS FALSE"#));
+
+        let active_sql = build_managed_users_sql(
+            false,
+            UserStatusFilter::Active,
+            UserSortField::Created,
+            SortDir::Desc,
+        );
+        let (active_cte, _) = active_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .unwrap();
+        assert!(active_cte.contains(r#"COALESCE(a."IsSuspended",false) IS FALSE"#));
+        assert!(active_cte.contains(r#"i."IsConfirmed" IS NOT FALSE"#));
+
+        let session_sort_sql = build_managed_users_sql(
+            false,
+            UserStatusFilter::All,
+            UserSortField::LastSession,
+            SortDir::Desc,
+        );
+        let (session_cte, session_outer) = session_sort_sql
+            .split_once("\nSELECT jsonb_build_object(")
+            .unwrap();
+        assert!(session_cte.contains(r#"SELECT "CreationTime" FROM "Sessions""#));
+        assert!(!session_cte.contains("\"ExpirationTime\""));
+        assert!(!session_cte.contains("\"Status\""));
+        assert!(session_cte.contains(r#"ORDER BY s."CreationTime" DESC NULLS LAST, u."Id" DESC"#));
+        assert!(
+            session_outer.ends_with(r#"ORDER BY s."CreationTime" DESC NULLS LAST, p."Id" DESC"#)
         );
     }
 

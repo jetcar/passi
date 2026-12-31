@@ -118,7 +118,7 @@ const fetchData = async () => {
             }
             const access = await fetch('/api/smarthome/access', { cache: 'no-store', credentials: 'same-origin' })
             smartHomeAllowed.value = access.ok && (await access.json()).allowed === true
-            const adminAccess = await fetch('/passiapi/api/Admin/Users?page=0', { cache: 'no-store', credentials: 'same-origin' })
+            const adminAccess = await fetch('/passiapi/api/Admin/Users?page=0&limit=0', { cache: 'no-store', credentials: 'same-origin' })
             canManageUsers.value = adminAccess.ok
             const analyticsSess = await fetch('/api/analytics/session', { cache: 'no-store', credentials: 'same-origin' }).catch(() => null)
             if (analyticsSess && analyticsSess.ok) {
